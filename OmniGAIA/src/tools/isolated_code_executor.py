@@ -15,7 +15,8 @@ from tools.code_executor import ALLOWED_IMPORTS, UNSAFE_PATTERNS
 CHILD = r'''
 import ast, contextlib, json, resource, sys
 resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
-resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3, 4 * 1024**3))
+if sys.platform != "darwin":
+    resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3, 4 * 1024**3))
 resource.setrlimit(resource.RLIMIT_FSIZE, (1024**2, 1024**2))
 request = json.load(sys.stdin)
 scope = {}
@@ -23,7 +24,7 @@ result = {"stdout": "", "result": None, "error": None}
 try:
     exec(request["imports"], scope)
     # Вывод идёт в ограниченный файл, а не в неограниченный буфер памяти.
-    with open("/tmp/stdout", "w+") as output:
+    with open("stdout", "w+") as output:
         with contextlib.redirect_stdout(output):
             tree = ast.parse(request["code"])
             last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
@@ -40,7 +41,12 @@ print(json.dumps(result, ensure_ascii=False))
 '''
 
 
-def sandbox_command():
+def sandbox_command(work_dir: Path):
+    if sys.platform == "darwin":
+        from tools.macos_code_sandbox import sandbox_command as macos_command
+
+        return macos_command(work_dir, CHILD)
+
     if not shutil.which("bwrap"):
         raise RuntimeError("Для Python-инструмента нужен bubblewrap (bwrap).")
     command = [
@@ -56,7 +62,10 @@ def sandbox_command():
         if Path(name).exists():
             command += ["--ro-bind", name, name]
     command += [
-        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+        # An empty /proc avoids nested procfs mounts blocked by Docker's masks.
+        # The loader cache resolves libpython without /proc/self/exe.
+        "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
+        "--dir", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
         "--tmpfs", "/work", "--chdir", "/work",
         sys.executable, "-I", "-c", CHILD,
     ]
@@ -69,10 +78,13 @@ async def isolated_code_executor(code: str):
     if any(re.search(pattern, code) for pattern in UNSAFE_PATTERNS):
         return {"stdout": "", "result": None, "error": "Unsafe code pattern detected."}
     request = json.dumps({"code": code, "imports": ALLOWED_IMPORTS}).encode()
-    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+    with tempfile.TemporaryDirectory(prefix="omnigaia-code-") as temporary, \
+            tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         process = await asyncio.create_subprocess_exec(
-            *sandbox_command(), stdin=asyncio.subprocess.PIPE,
-            stdout=output, stderr=errors, env={"PATH": os.defpath},
+            *sandbox_command(Path(temporary).resolve()), stdin=asyncio.subprocess.PIPE,
+            stdout=output, stderr=errors,
+            cwd=temporary,
+            env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
         )
         try:
             await asyncio.wait_for(process.communicate(request), timeout=30)

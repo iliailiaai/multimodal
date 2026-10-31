@@ -30,6 +30,15 @@ class Worker:
             raise RuntimeError("Вес CapRL ещё не загружен и не проверен")
         self.torch, self.Image = torch, Image
         torch.set_num_threads(4)
+        if torch.cuda.is_available():
+            self.device = "cuda"
+            device_name = torch.cuda.get_device_name(0)
+        elif torch.backends.mps.is_available():
+            self.device = "mps"
+            device_name = "Apple Silicon MPS"
+        else:
+            raise RuntimeError("Для CapRL нужен доступный CUDA или MPS GPU")
+
         self.tokenizer = Tokenizer.from_file(str(COUNTER_DIR / "tokenizer.json"))
         spec = importlib.util.spec_from_file_location("nemotron_image_counter", COUNTER_DIR / "image_processing.py")
         module = importlib.util.module_from_spec(spec)
@@ -39,13 +48,13 @@ class Worker:
         self.processor = AutoProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
         self.model = Qwen3VLForConditionalGeneration.from_pretrained(
             MODEL_DIR, local_files_only=True, torch_dtype=torch.bfloat16,
-            attn_implementation="sdpa").to("cuda").eval()
+            attn_implementation="sdpa").to(self.device).eval()
         self.model.generation_config.do_sample = False
         self.model.generation_config.temperature = None
         self.model.generation_config.top_p = None
         self.model.generation_config.top_k = None
         self.runtime = {"torch": torch.__version__, "transformers": transformers.__version__,
-                        "cuda": torch.version.cuda, "device": torch.cuda.get_device_name(0),
+                        "cuda": torch.version.cuda, "device": device_name, "backend": self.device,
                         "dtype": "bfloat16", "attention": "sdpa"}
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -57,7 +66,7 @@ class Worker:
         messages = [{"role": "user", "content": [
             {"type": "image"}, {"type": "text", "text": CAPTION_PROMPT}]}]
         prompt = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = self.processor(text=[prompt], images=[image], return_tensors="pt").to("cuda")
+        inputs = self.processor(text=[prompt], images=[image], return_tensors="pt").to(self.device)
         eos = self.model.generation_config.eos_token_id
         eos = set(eos if isinstance(eos, list) else [eos])
         attempts = []
@@ -87,7 +96,9 @@ class Worker:
         raw = base64.b64decode(payload, validate=True)
         sha = hashlib.sha256(raw).hexdigest()
         image = self.Image.open(io.BytesIO(raw)).convert("RGB")
-        cache_key = hashlib.sha256((sha + json.dumps(protocol(), sort_keys=True)).encode()).hexdigest()
+        # Разные вычислительные среды могут давать разные greedy-описания.
+        cache_identity = {"protocol": protocol(), "runtime": self.runtime}
+        cache_key = hashlib.sha256((sha + json.dumps(cache_identity, sort_keys=True)).encode()).hexdigest()
         cache_path = CACHE_DIR / (cache_key + ".json")
         cached = cache_path.exists()
         if cached:
