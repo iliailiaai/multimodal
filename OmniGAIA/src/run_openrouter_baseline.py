@@ -15,7 +15,7 @@ from openrouter_baseline import (
     API_BASE, MODEL, JUDGE, ROOT, OpenRouterClient, MediaPreparation, BaselineAgent,
     atomic_json, evaluate, load_env_file, redact_media, summarize, media_relative_path,
 )
-from jina_access import headers as reader_headers, required_keys
+from jina_access import reader_access, required_keys
 from service_access import ServiceAccessError
 
 
@@ -61,12 +61,18 @@ async def validate_web_tools(client):
     response.raise_for_status()
     if not response.json().get("organic"):
         raise RuntimeError("Serper не вернул результаты проверочного поиска.")
-    response = await client.http.get(
-        "https://r.jina.ai/https://example.com",
-        # У проверочной страницы бывает чужой снимок в общем кэше Jina.
-        # Проверяем реальную загрузку; настройки инструмента не меняем.
-        headers={**reader_headers(), "X-No-Cache": "true"},
-    )
+    for attempt in range(4):
+        key_name, request_headers = await reader_access.acquire()
+        response = await client.http.get(
+            "https://r.jina.ai/https://example.com",
+            # У проверочной страницы бывает чужой снимок в общем кэше Jina.
+            headers={**request_headers, "X-No-Cache": "true"},
+        )
+        retry = reader_access.retry(key_name, response.status_code, response.headers.get("Retry-After"))
+        if not retry:
+            break
+        if attempt == 3:
+            response.raise_for_status()
     response.raise_for_status()
     if "Example Domain" not in response.text:
         raise RuntimeError("Jina не вернула содержимое проверочной страницы.")
@@ -120,7 +126,44 @@ async def preflight(args, client, items, models):
     print(json.dumps(redact_media(result), ensure_ascii=False, indent=2))
 
 
-async def run(args, client, items, models):
+def update_jina_reader_mode(
+    manifest: dict,
+    run_dir: Path,
+    current_mode: str,
+    *,
+    allow_change: bool,
+) -> None:
+
+    previous_mode = manifest["jina_reader_mode"]
+    if previous_mode == current_mode:
+        return
+    if not allow_change:
+        raise RuntimeError("Режим Jina отличается от сохранённого запуска captioning")
+
+    preserved_ids = []
+    for item_id in manifest["item_ids"]:
+        path = run_dir / "items" / f"{item_id:03d}.json"
+        if not path.exists():
+            continue
+        result = json.loads(path.read_text())
+        if result.get("status") == "completed" and result.get("llm_equal") is not None:
+            preserved_ids.append(item_id)
+
+    change = {
+        "changed_at": datetime.now(timezone.utc).isoformat(),
+        "from": previous_mode,
+        "to": current_mode,
+        "preserved_completed_item_ids": preserved_ids,
+        "reason": "Explicit resume with --allow-jina-mode-change",
+    }
+    manifest.setdefault("jina_reader_mode_changes", []).append(change)
+    manifest["jina_reader_mode"] = current_mode
+    atomic_json(run_dir / "manifest.json", manifest)
+    logging.info("Jina Reader: %s -> %s; сохранено оценённых задач: %s",
+                 previous_mode, current_mode, len(preserved_ids))
+
+
+async def run(args, client, items, models, *, allow_jina_mode_change=False):
     image_mode = getattr(args, "image_mode", "native")
     captioning = image_mode == "image_captioning"
     caption_protocol = None
@@ -144,8 +187,13 @@ async def run(args, client, items, models):
             raise RuntimeError("Параметры отличаются от сохранённого запуска. Укажите другую --run-dir.")
         if manifest.get("image_mode", "native") != image_mode or manifest.get("caption_protocol") != caption_protocol:
             raise RuntimeError("Режим изображений или протокол captioning отличается от сохранённого запуска")
-        if captioning and manifest.get("jina_reader_mode") != os.environ.get("JINA_READER_MODE", "authenticated"):
-            raise RuntimeError("Режим Jina отличается от сохранённого запуска captioning")
+        if captioning:
+            update_jina_reader_mode(
+                manifest,
+                args.run_dir,
+                os.environ.get("JINA_READER_MODE", "authenticated"),
+                allow_change=allow_jina_mode_change,
+            )
         revision = manifest["dataset_revision"]
     else:
         revision = getattr(args, "dataset_revision", None) or await dataset_revision(client, items)
@@ -285,6 +333,8 @@ async def main():
     parser.add_argument("--dataset-revision")
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--image-mode", choices=("native", "image_captioning"), default="native")
+    parser.add_argument("--allow-jina-mode-change", action="store_true",
+                        help="Явно разрешить смену режима Jina при продолжении и записать её в манифест")
     parser.add_argument("--judge", default=JUDGE)
     parser.add_argument("--preflight", action="store_true", help="Проверить API, инструменты и передачу медиа без оценки бенчмарка")
     parser.add_argument("--ids", help="Номера задач через запятую; без параметра используются все 360")
@@ -326,7 +376,7 @@ async def main():
         if args.preflight:
             await preflight(args, client, items, models)
         else:
-            await run(args, client, items, models)
+            await run(args, client, items, models, allow_jina_mode_change=args.allow_jina_mode_change)
     finally:
         await client.close()
 

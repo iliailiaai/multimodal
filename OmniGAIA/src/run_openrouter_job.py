@@ -57,6 +57,7 @@ def main():
     parser.add_argument("--env-file", type=Path, default=ROOT.parent / ".omnigaia-secrets.env")
     parser.add_argument("--model")
     parser.add_argument("--image-mode", choices=("native", "image_captioning"), default="native")
+    parser.add_argument("--allow-jina-mode-change", action="store_true")
     parser.add_argument("--input-file", type=Path)
     parser.add_argument("--dataset-revision")
     args = parser.parse_args()
@@ -79,6 +80,8 @@ def main():
     for flag, value in (("--model", args.model), ("--input-file", args.input_file), ("--dataset-revision", args.dataset_revision), ("--image-mode", args.image_mode)):
         if value is not None:
             command.extend([flag, str(value)])
+    if args.allow_jina_mode_change:
+        command.append("--allow-jina-mode-change")
     with (run_dir / "run.log").open("a") as log:
         process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         attempt["runner_pid"] = process.pid

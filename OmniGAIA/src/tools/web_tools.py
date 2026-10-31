@@ -26,7 +26,7 @@ CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.dirname(CURRENT_DIR)
 if SRC_DIR not in sys.path:
     sys.path.append(SRC_DIR)
-from jina_access import anonymous, headers as reader_headers, AnonymousLimiter, retry_delay
+from jina_access import reader_access
 from config_loader import get_config
 from service_access import ServiceAccessError, check_service_access
 
@@ -161,7 +161,6 @@ def save_web_cache():
 
 # Global rate limiters
 _serper_rate_limiter = RateLimiter(rate_limit=100)
-_jina_rate_limiter = AnonymousLimiter() if anonymous() else RateLimiter(rate_limit=100)
 
 
 async def _extract_text_from_url_async(
@@ -179,14 +178,14 @@ async def _extract_text_from_url_async(
     try:
         if use_jina:
             for attempt in range(4):
-                await _jina_rate_limiter.acquire()
+                key_name, request_headers = await reader_access.acquire(JINA_API_KEY)
                 async with session.get(
                     f'https://r.jina.ai/{url}',
-                    headers=reader_headers(JINA_API_KEY),
+                    headers=request_headers,
                     timeout=aiohttp.ClientTimeout(total=timeout)
                 ) as response:
-                    if response.status == 429 and anonymous() and attempt < 3:
-                        _jina_rate_limiter.defer(retry_delay(response.headers.get("Retry-After")))
+                    retry = reader_access.retry(key_name, response.status, response.headers.get("Retry-After"))
+                    if retry and attempt < 3:
                         await response.read()
                         continue
                     if response.status in {401, 402, 403}:

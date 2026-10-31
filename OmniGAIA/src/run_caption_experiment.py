@@ -78,6 +78,8 @@ def main():
     parser.add_argument("--smoke-dir", type=Path, default=ROOT / "outputs/openrouter_nemotron_caption_smoke5")
     parser.add_argument("--full-dir", type=Path, default=ROOT / "outputs/openrouter_nemotron_caption_fixed130")
     parser.add_argument("--concurrency", type=int, default=2)
+    parser.add_argument("--jina-reader-mode", choices=("anonymous", "authenticated"), default="anonymous")
+    parser.add_argument("--allow-jina-mode-change", action="store_true")
     args = parser.parse_args()
     args.smoke_dir, args.full_dir = args.smoke_dir.resolve(), args.full_dir.resolve()
     args.smoke_dir.mkdir(parents=True, exist_ok=True)
@@ -97,11 +99,15 @@ def main():
             "smoke_dir": str(args.smoke_dir), "full_dir": str(args.full_dir), **extra})
 
     def run_job(directory, inputs):
-        return subprocess.call([sys.executable, "-u", str(ROOT / "src/run_openrouter_job.py"),
-                                "--run-dir", str(directory), "--model", MODEL,
-                                "--image-mode", "image_captioning", "--input-file", str(inputs),
-                                "--dataset-revision", REVISION, "--concurrency", str(args.concurrency)], cwd=ROOT,
-                               env={**os.environ, "JINA_READER_MODE": "anonymous"})
+        command = [sys.executable, "-u", str(ROOT / "src/run_openrouter_job.py"),
+                   "--run-dir", str(directory), "--model", MODEL,
+                   "--image-mode", "image_captioning", "--input-file", str(inputs),
+                   "--dataset-revision", REVISION, "--concurrency", str(args.concurrency)]
+        if args.allow_jina_mode_change:
+            command.append("--allow-jina-mode-change")
+
+        return subprocess.call(command, cwd=ROOT,
+                               env={**os.environ, "JINA_READER_MODE": args.jina_reader_mode})
 
     try:
         if not (args.smoke_dir / "smoke_audit.json").exists():
