@@ -1,5 +1,6 @@
 """Замена отдельных изображений описаниями локального CapRL; видео и аудио сохраняются."""
 import asyncio
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -9,10 +10,49 @@ from caption_metrics import assert_no_images
 from caption_protocol import protocol
 
 
+def load_prepared_captions(directory: Path, model: str, input_sha256: str) -> dict:
+    """Verify a frozen, model-specific caption bundle before any API requests."""
+
+    manifest = json.loads((directory / "manifest.json").read_text())
+    if manifest["model"] != model or manifest["input_sha256"] != input_sha256:
+        raise ValueError("Prepared captions belong to another model or dataset")
+    records = {}
+    for name, digest in manifest["files_sha256"].items():
+        if Path(name).name != name:
+            raise ValueError("Invalid prepared caption filename")
+        path = directory / name
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError("Prepared caption file failed verification: " + name)
+        for record in json.loads(path.read_text())["images"]:
+            occurrence = record["occurrence_id"]
+            if occurrence in records or record["protocol"] != manifest["protocol"]:
+                raise ValueError("Duplicate caption or inconsistent counting protocol")
+            records[occurrence] = record
+    if len(records) != manifest["image_occurrences"]:
+        raise ValueError("Prepared caption coverage is incomplete")
+
+    return {
+        "protocol": manifest["protocol"], "records": records,
+        "baseline_protocol": manifest["baseline_protocol"],
+        "manifest_sha256": hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest(),
+    }
+
+
+def validate_paired_protocol(manifest: dict, baseline_protocol: dict) -> dict:
+
+    differences = [key for key, value in baseline_protocol.items() if manifest[key] != value]
+    if differences:
+        raise ValueError("Caption experiment differs from native baseline: " + ", ".join(differences))
+
+    return {"passed": True, "matched_fields": list(baseline_protocol),
+            "intentional_change": "Only still-image payloads replaced by fixed CapRL captions; accounting is observational"}
+
+
 class CaptioningAdapter:
-    def __init__(self, run_dir, ledger):
+    def __init__(self, run_dir, ledger, prepared_captions=None):
         self.root = Path(run_dir)
         self.ledger = ledger
+        self.prepared_captions = prepared_captions
         self.process = None
         self.lock = asyncio.Lock()
         self.log = None
@@ -51,7 +91,16 @@ class CaptioningAdapter:
                 result.append(part)
                 continue
             index += 1
-            record = await self.request({"image": part["image_url"]["url"], "index": index})
+            if self.prepared_captions is None:
+                record = await self.request({"image": part["image_url"]["url"], "index": index})
+            else:
+                record = dict(self.prepared_captions["records"][f"{item['id']}:{index}"])
+                header, encoded = part["image_url"]["url"].split(",", 1)
+                if not header.startswith("data:image/") or not header.endswith(";base64"):
+                    raise ValueError("Expected the original inline image")
+                digest = hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest()
+                if digest != record["image_sha256"] or sources[index - 1] != record["source_path"]:
+                    raise ValueError("Prepared caption does not match the actual image")
             record.update(occurrence_id=f"{item['id']}:{index}", source_path=sources[index - 1])
             if not record.get("eos_finished") or not record.get("caption", "").strip():
                 raise RuntimeError("Caption не завершён или пуст; исходное изображение запрещено")

@@ -277,7 +277,7 @@ class BaselineAgent:
             )
             requests.append(usage)
             assistant = {k: v for k, v in message.items()
-                         if k in {"role", "content", "tool_calls", "reasoning", "reasoning_details"} and v is not None}
+                         if k in {"role", "content", "tool_calls", "reasoning", "reasoning_content", "reasoning_details"} and v is not None}
             assistant["role"] = "assistant"
             messages.append(assistant)
             tool_calls = message.get("tool_calls") or []
