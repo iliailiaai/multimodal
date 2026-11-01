@@ -260,7 +260,10 @@ async def run(args, client, items, models, *, backend="openrouter", source_commi
         atomic_json(manifest_path, manifest)
     if prepared_captions is not None:
         from video_captioning import validate_paired_protocol
-        validation = validate_paired_protocol(manifest, prepared_captions["baseline_protocol"])
+        validation = validate_paired_protocol(
+            manifest, prepared_captions["baseline_protocol"],
+            allow_jina_mode_change=allow_jina_mode_change,
+        )
         atomic_json(args.run_dir / "paired_protocol_validation.json", validation)
     media = FrozenMediaPreparation(revision, args.caption_inputs)
     adapter = None

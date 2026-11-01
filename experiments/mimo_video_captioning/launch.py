@@ -31,6 +31,10 @@ def main():
     parser.add_argument("--preflight-only", action="store_true")
     parser.add_argument("--concurrency", type=int, default=4,
                         help="Maximum concurrent benchmark tasks (default: 4)")
+    parser.add_argument("--jina-reader-mode", choices=("authenticated", "anonymous"),
+                        default="authenticated", help="Reader access mode; anonymous sends no API key")
+    parser.add_argument("--allow-jina-mode-change", action="store_true",
+                        help="Record an explicitly authorized Reader mode change when resuming")
     parser.add_argument("--caption-inputs", type=Path, default=ROOT / "OmniGAIA/data/mimo_caprl_video_fixed130",
                         help="Prepared MiMo/CapRL inputs; launches a separate captioning experiment")
     args = parser.parse_args()
@@ -89,7 +93,10 @@ def main():
     if args.caption_inputs:
         command.extend(["--mount", f"type=bind,src={args.caption_inputs},dst=/app/caption_inputs,readonly"])
     command.extend([image_id, "--run-dir", f"/app/OmniGAIA/outputs/{run_name}",
-                    "--concurrency", str(args.concurrency)])
+                    "--concurrency", str(args.concurrency),
+                    "--jina-reader-mode", args.jina_reader_mode])
+    if args.allow_jina_mode_change:
+        command.append("--allow-jina-mode-change")
     if args.caption_inputs:
         command.extend(["--caption-inputs", "/app/caption_inputs"])
     if args.preflight_only:
@@ -105,6 +112,8 @@ def main():
         "docker_context": CONTEXT,
         "preflight_only": args.preflight_only,
         "concurrency": args.concurrency,
+        "jina_reader_mode": args.jina_reader_mode,
+        "allow_jina_mode_change": args.allow_jina_mode_change,
         "bridge_pid": bridge.pid, "bridge_port": bridge_port,
         "container_name": container_name, "caption_inputs": str(args.caption_inputs) if args.caption_inputs else None,
     }

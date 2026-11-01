@@ -56,11 +56,16 @@ def load_prepared_captions(directory: Path, model: str, input_sha256: str) -> di
     }
 
 
-def validate_paired_protocol(manifest: dict, baseline_protocol: dict) -> dict:
+def validate_paired_protocol(
+    manifest: dict, baseline_protocol: dict, *, allow_jina_mode_change: bool = False,
+) -> dict:
 
     differences = {key: {"control": value, "new": manifest[key]}
                    for key, value in baseline_protocol.items() if manifest[key] != value}
-    if differences != {"concurrency": {"control": 1, "new": 4}}:
+    allowed = {"concurrency": {"control": 1, "new": 4}}
+    if allow_jina_mode_change and "jina_reader_mode" in differences:
+        allowed["jina_reader_mode"] = {"control": "authenticated", "new": "anonymous"}
+    if differences != allowed:
         raise ValueError("Unexpected difference from the image-caption control: " + str(differences))
 
     return {

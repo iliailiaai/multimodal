@@ -101,6 +101,21 @@ class VideoProtocolTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             validate_paired_protocol({**proposed, "max_turns": 25}, control)
 
+    async def test_anonymous_resume_requires_explicit_permission_and_keeps_other_limits(self):
+
+        control = {"concurrency": 1, "max_turns": 50, "jina_reader_mode": "authenticated"}
+        proposed = {**control, "concurrency": 4, "jina_reader_mode": "anonymous"}
+        with self.assertRaises(ValueError):
+            validate_paired_protocol(proposed, control)
+        validation = validate_paired_protocol(proposed, control, allow_jina_mode_change=True)
+        self.assertEqual(validation["authorized_parameter_changes"]["jina_reader_mode"],
+                         {"control": "authenticated", "new": "anonymous"})
+        with self.assertRaises(ValueError):
+            validate_paired_protocol({**proposed, "max_turns": 25}, control, allow_jina_mode_change=True)
+        with self.assertRaises(ValueError):
+            validate_paired_protocol({**proposed, "jina_reader_mode": "unknown"}, control,
+                                     allow_jina_mode_change=True)
+
     async def test_search_failure_is_excluded_even_if_judge_says_correct(self):
 
         results = [

@@ -76,6 +76,8 @@ async def main():
     parser.add_argument("--caption-inputs", type=Path,
                         help="Frozen CapRL captions counted with the MiMo tokenizer and image processor")
     parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--jina-reader-mode", choices=("authenticated", "anonymous"), default="authenticated")
+    parser.add_argument("--allow-jina-mode-change", action="store_true")
     args = parser.parse_args()
     if args.concurrency != 4 or args.caption_inputs is None:
         parser.error("This experiment requires frozen captions and concurrency=4")
@@ -92,15 +94,20 @@ async def main():
     client = None
     try:
         status("preparing")
+        os.environ["JINA_READER_MODE"] = args.jina_reader_mode
+        service_keys = {"OPENROUTER_API_KEY", "SERPER_API_KEY"}
+        optional_keys = set()
+        if args.jina_reader_mode == "authenticated":
+            service_keys.add("JINA_API_KEY")
+            optional_keys.add("JINA_API_KEY_2")
         load_credentials(
             args.services_env,
-            {"OPENROUTER_API_KEY", "SERPER_API_KEY", "JINA_API_KEY"},
-            optional={"JINA_API_KEY_2"},
+            service_keys,
+            optional=optional_keys,
         )
         load_credentials(args.gateway_env, {"E_TOKEN", "E_API_BASE"}, optional={"E_POOL"})
         token = os.environ["E_TOKEN"]
         pool = os.environ.get("E_POOL", "")
-        os.environ["JINA_READER_MODE"] = "authenticated"
         dataset = ROOT / "data/omnigaia_fixed130/metadata.json"
         if hashlib.sha256(dataset.read_bytes()).hexdigest() != FIXED_SHA256:
             raise ValueError("Fixed130 dataset changed")
@@ -164,7 +171,8 @@ async def main():
         client.judge.request_log = client.request_log
         status("running")
         await run(config, client, items, models, backend="gateway", source_commit=source_commit,
-                  tokenizer_provenance=counter.provenance, prepared_captions=prepared_captions)
+                  tokenizer_provenance=counter.provenance, prepared_captions=prepared_captions,
+                  allow_jina_mode_change=args.allow_jina_mode_change)
         status("completed")
     except Exception as exc:
         detail = client.redact(str(exc)) if client else str(exc)
