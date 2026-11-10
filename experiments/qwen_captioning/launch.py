@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
 
@@ -25,10 +26,18 @@ def run_pair(allow_reencoded: bool) -> None:
     control = ROOT / "outputs" / CONTROL
     subprocess.run([*DOCKER, "image", "inspect", "--format", "{{.Id}}", IMAGE], check=True)
 
+    runner_file = output / "run_openrouter_baseline.py"
+    shutil.copyfile(control / "source_snapshot/src" / runner_file.name, runner_file)
+    patch = Path(__file__).with_name("anonymous_reader.patch").resolve()
+    subprocess.run(["patch", "--batch", str(runner_file), str(patch)], check=True)
+
     mounts = [
         *mount(Path(__file__).parent.resolve(), "/experiment"),
         *mount(control, f"{APP}/outputs/{CONTROL}"),
         *mount(control / "source_snapshot/src", f"{APP}/src"),
+        *mount(runner_file, f"{APP}/src/run_openrouter_baseline.py"),
+        *mount(ROOT / "src/tools/web_tools.py", f"{APP}/src/tools/web_tools.py"),
+        *mount(ROOT / "src/jina_access.py", "/experiment_jina/jina_access.py"),
         *mount(ROOT / "data/omnigaia_fixed130", f"{APP}/data/omnigaia_fixed130"),
         *mount(ROOT / "data/mimo_caprl_video_fixed130", f"{APP}/data/mimo_caprl_video_fixed130"),
         *mount(ROOT / "cache/openrouter_media", "/media_cache"),

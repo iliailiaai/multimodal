@@ -1,0 +1,29 @@
+--- a/run_openrouter_baseline.py
++++ b/run_openrouter_baseline.py
+@@ -17,0 +18 @@
++from jina_access import reader_access, required_keys
+@@ -63,6 +64,12 @@
+-    response = await client.http.get(
+-        "https://r.jina.ai/https://example.com",
+-        # У проверочной страницы бывает чужой снимок в общем кэше Jina.
+-        # Проверяем реальную загрузку; настройки инструмента не меняем.
+-        headers={"Authorization": "Bearer " + os.environ["JINA_API_KEY"], "X-No-Cache": "true"},
+-    )
++    for attempt in range(4):
++        key_name, request_headers = await reader_access.acquire()
++        response = await client.http.get(
++            "https://r.jina.ai/https://example.com",
++            # У проверочной страницы бывает чужой снимок в общем кэше Jina.
++            headers={**request_headers, "X-No-Cache": "true"},
++        )
++        retry = reader_access.retry(key_name, response.status_code, response.headers.get("Retry-After"))
++        if not retry:
++            break
++        if attempt == 3:
++            response.raise_for_status()
+@@ -77 +84 @@
+-              "missing_web_keys": [k for k in ("SERPER_API_KEY", "JINA_API_KEY") if not os.environ.get(k)]}
++              "missing_web_keys": [k for k in required_keys() if not os.environ.get(k)]}
+@@ -123 +130 @@
+-    missing = [k for k in ("SERPER_API_KEY", "JINA_API_KEY") if not os.environ.get(k)]
++    missing = [k for k in required_keys() if not os.environ.get(k)]
