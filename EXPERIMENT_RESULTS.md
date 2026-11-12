@@ -5,8 +5,8 @@
 | Модель | Правильно / оценено | Точность по оценённым | Тех. ошибки | Гипотетические токены исходных медиа (локально) | Токены полных caption-блоков (локально) |
 |---|---:|---:|---:|---|---|
 | Qwen3.8 Omni Flash¹ | 84/130 | 64,62% | 0 | — | — |
-| Qwen3.8 Omni Flash + CapRL images | 94/128 | 73,44% | 2 | — | — |
-| Qwen3.8 Omni Flash + CapRL images + video | 91/124 | 73,39% | 6 | — | — |
+| Qwen3.8 Omni Flash + CapRL images | 95/129 | 73,64% | 1 | — | — |
+| Qwen3.8 Omni Flash + CapRL images + video | 94/130 | 72,31% | 0 | — | — |
 | Nemotron Omni | 14/116 | 12,07% | 14 | — | — |
 | Nemotron Omni + CapRL | 12/107 | 11,21% | 23 | — | — |
 | MiMo V2.6 Flash | 50/129 | 38,76% | 1 | — | — |
