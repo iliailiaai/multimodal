@@ -14,7 +14,9 @@ IFS=, read -r -a train_devices <<< "${CUDA_VISIBLE_DEVICES}"
 
 export REWARD_REMOTE_URL="${REWARD_REMOTE_URL:-http://127.0.0.1:${REWARD_PORT:-18889}/get_reward}"
 export REWARD_SCORE_MODE=qa
-export REWARD_LENGTH_WEIGHT=0
+export CAPTION_MODEL="${CAPTION_MODEL:-Qwen/Qwen2.5-VL-3B-Instruct}"
+export REWARD_LENGTH_TOKENIZER_PATH="${REWARD_LENGTH_TOKENIZER_PATH:-${CAPTION_MODEL}}"
+export REWARD_LENGTH_WEIGHT="${REWARD_LENGTH_WEIGHT:-0.2}"
 
 cd "${VERL_ROOT}"
 exec python -m verl.trainer.main_ppo \

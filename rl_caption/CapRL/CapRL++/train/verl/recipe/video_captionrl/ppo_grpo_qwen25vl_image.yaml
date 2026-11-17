@@ -31,7 +31,7 @@ critic:
 
 actor_rollout_ref:
   model:
-    path: "${oc.env:CAPTION_MODEL,Qwen/Qwen2.5-VL-3B-Instruct}"
+    path: "${oc.env:CAPTION_MODEL}"
     enable_gradient_checkpointing: true
   actor:
     strategy: fsdp2

@@ -8,8 +8,8 @@ verl source tree.
 - `start_reward_serve_rm.sh`: starts the reward service and exposes
   `http://<host>:<port>/get_reward`.
 - `train_caprl.sh`: launches single-node CapRL++ training with verl.
-- `train_caprl_image.sh`: launches the original image CapRL objective with
-  the bundled verl.
+- `train_caprl_image.sh`: launches image GRPO with the CapRL++ length reward
+  using the bundled verl.
 
 The scripts locate `CapRL++/train/verl` relative to their own directory. The
 examples below start from `CapRL++/train`.
@@ -141,13 +141,20 @@ Length reward variables:
 
 ## Image CapRL with GRPO
 
-This recipe follows the [image CapRL objective](https://arxiv.org/html/2509.22647#S3.SS1).
+This recipe uses the [image CapRL objective](https://arxiv.org/html/2509.22647#S3.SS1)
+with the [CapRL++ length reward](https://arxiv.org/html/2606.09393#S3.SS2).
 It groups eight captions for the same image, subtracts the group's mean reward
-and divides by the standard deviation of its rewards. It adds a separate k3 KL loss to the
-policy update using a frozen copy of the starting caption model. The initial
-coefficient of `0.001` comes from verl. The paper leaves the coefficient
-unspecified. The reward is the fraction of correct answers over eight
-independently sampled, shuffled questions per caption.
+and divides by the standard deviation of its rewards. It adds a separate k3 KL
+loss to the policy update using a frozen copy of the starting caption model.
+The initial coefficient of `0.001` comes from verl.
+
+The training score is QA accuracy over eight independently sampled, shuffled
+questions plus a length bonus. The bonus is `0.2` through 2048 caption tokens,
+falls linearly to zero at 3072 tokens and stays at zero for longer captions.
+Token counts use the tokenizer of `CAPTION_MODEL` by default. Set
+`REWARD_LENGTH_WEIGHT=0` for QA-only runs. To preserve strict QA ordering
+between individual captions, use a weight below `1 / REWARD_QA_NUM`, such as
+`0.1` for eight questions.
 
 ### Prepare the server
 
@@ -215,8 +222,10 @@ JSON
 
 This samples four images per step and eight captions per image. The smoke
 test uses a 512-token response limit and skips learning-rate warmup so the
-first step can update weights. Use a fresh `SAVE_DIR` for a new run. The
-trainer can resume automatically if it finds a checkpoint there.
+first step can update weights. Captions within the 2048-token threshold all
+receive the same bonus, which cancels in the GRPO group centering. Use a fresh
+`SAVE_DIR` for a new run. The trainer can resume automatically if it finds a
+checkpoint there.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 \
