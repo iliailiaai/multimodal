@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERL_ROOT="$(cd "${SCRIPT_DIR}/../verl" && pwd)"
+
+: "${DATASET:?Set DATASET to an absolute Parquet path or quoted shard glob.}"
+: "${SAVE_DIR:?Set SAVE_DIR to an absolute checkpoint directory.}"
+
+unset RAY_ADDRESS
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+IFS=, read -r -a train_devices <<< "${CUDA_VISIBLE_DEVICES}"
+
+export REWARD_REMOTE_URL="${REWARD_REMOTE_URL:-http://127.0.0.1:${REWARD_PORT:-18889}/get_reward}"
+export REWARD_SCORE_MODE=qa
+export REWARD_LENGTH_WEIGHT=0
+
+cd "${VERL_ROOT}"
+exec python -m verl.trainer.main_ppo \
+    --config-path="${VERL_ROOT}/recipe/video_captionrl" \
+    --config-name=ppo_grpo_qwen25vl_image \
+    trainer.n_gpus_per_node="${#train_devices[@]}" \
+    "$@"

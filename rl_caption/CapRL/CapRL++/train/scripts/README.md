@@ -8,9 +8,11 @@ verl source tree.
 - `start_reward_serve_rm.sh`: starts the reward service and exposes
   `http://<host>:<port>/get_reward`.
 - `train_caprl.sh`: launches single-node CapRL++ training with verl.
+- `train_caprl_image.sh`: launches the original image CapRL objective with
+  the bundled verl.
 
-Both scripts infer `VERL_ROOT` as `CapRL++/train/verl`, so run them from
-`CapRL++/train` unless you explicitly set `VERL_ROOT`.
+The scripts locate `CapRL++/train/verl` relative to their own directory. The
+examples below start from `CapRL++/train`.
 
 ## Prerequisites
 
@@ -137,21 +139,124 @@ Length reward variables:
 - `REWARD_LENGTH_L2`: defaults to `3072`.
 - `REWARD_LENGTH_WEIGHT`: defaults to `0.2`.
 
-## Image caption training
+## Image CapRL with GRPO
 
-The same reward service can be used for image caption training. Start it with
-`REWARD_TASK=image`:
+This recipe follows the [image CapRL objective](https://arxiv.org/html/2509.22647#S3.SS1).
+It groups eight captions for the same image, subtracts the group's mean reward
+and divides by the standard deviation of its rewards. It adds a separate k3 KL loss to the
+policy update using a frozen copy of the starting caption model. The initial
+coefficient of `0.001` comes from verl. The paper leaves the coefficient
+unspecified. The reward is the fraction of correct answers over eight
+independently sampled, shuffled questions per caption.
+
+### Prepare the server
+
+- Use Linux with a matching CUDA stack. The requirements above pin PyTorch
+  2.8 with CUDA 12.8, vLLM 0.11.0, FlashAttention and Transformers 4.57.3.
+  Use the CUDA 12.8 PyTorch wheel index when installing the pinned requirements.
+  For a FlashAttention source build, install the matching PyTorch first and
+  use `pip install flash-attn==2.8.3 --no-build-isolation`. Test a BF16
+  forward and backward on the target GPU before starting a long run. The
+  reward launcher checks for `nvcc` and uses `ss` to detect the master
+  process. [vLLM installation](https://docs.vllm.ai/en/v0.11.0/getting_started/installation/gpu.html), [FlashAttention installation](https://github.com/Dao-AILab/flash-attention#installation-and-features)
+- Check `nvidia-smi` and available disk space before starting. Put the HF cache,
+  data and checkpoint directories on a persistent disk. The full corpus is
+  about 24 GB, the loader also caches Arrow data, and a checkpoint with the
+  optimizer and HF export can take tens of GB.
+- GPU 0 runs the trainable VLM, its frozen reference and vLLM caption rollout.
+  vLLM releases memory during the update, then receives the updated captioner
+  weights for the next rollout. GPU 1 serves the fixed QA model and receives
+  caption text and questions. For a 40 GB training GPU, add
+  `actor_rollout_ref.actor.fsdp_config.offload_policy=true` to the training
+  command to use CPU RAM for the trainable model's stored parameters,
+  gradients and optimizer state. This trades throughput for GPU memory.
+
+One [CapRL-QA-75K shard](https://huggingface.co/datasets/internlm/CapRL-QA-75K/tree/main)
+is enough for the smoke test. Run the downloads on the GPU server. The loader
+reads the published Parquet files directly with their embedded images and
+ground-truth QA.
 
 ```bash
+hf download internlm/CapRL-QA-75K train-00000-of-00024.parquet \
+    --repo-type dataset --local-dir /mnt/data/CapRL-QA-75K
+hf download Qwen/Qwen2.5-VL-3B-Instruct \
+    --local-dir /mnt/models/Qwen2.5-VL-3B-Instruct
+hf download Qwen/Qwen2.5-3B-Instruct \
+    --local-dir /mnt/models/Qwen2.5-3B-Instruct
+```
+
+### Start and probe the QA reward service
+
+Run the reward launcher on the job's own host or container. Its cleanup
+terminates reward workers and frees its configured ports. Keep it running in
+a separate terminal.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 \
 REWARD_TASK=image \
-REWARD_MODEL=/path/to/Qwen3-4B-Instruct \
+REWARD_SCORE_MODE=qa \
+REWARD_MODEL=/mnt/models/Qwen2.5-3B-Instruct \
+REWARD_QA_NUM=8 \
+REWARD_SHUFFLE_QA=1 \
 bash scripts/start_reward_serve_rm.sh
 ```
 
-For training, `train_caprl.sh` currently documents the two image overrides in
-comments:
+After the vLLM worker has loaded, send a known caption and a contradictory
+caption for the same question. Expect the red-cube caption to score higher,
+with `rewards` and `qa_rewards` equal and within `[0, 1]`.
 
 ```bash
-data.input_type=image
-data.prompt_key=prompt
+curl -fsS http://127.0.0.1:18889/get_reward -H 'Content-Type: application/json' -d @- <<'JSON'
+{"prompts":[["A red cube is on the table.",[["What color is the cube?\n   - A) Red\n   - B) Blue\n   - C) Green\n   - D) Yellow","A"]]],["A blue cube is on the table.",[["What color is the cube?\n   - A) Red\n   - B) Blue\n   - C) Green\n   - D) Yellow","A"]]]]}
+JSON
 ```
+
+### Run two optimizer steps
+
+This samples four images per step and eight captions per image. The smoke
+test uses a 512-token response limit and skips learning-rate warmup so the
+first step can update weights. Use a fresh `SAVE_DIR` for a new run. The
+trainer can resume automatically if it finds a checkpoint there.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 \
+DATASET=/mnt/data/CapRL-QA-75K/train-00000-of-00024.parquet \
+CAPTION_MODEL=/mnt/models/Qwen2.5-VL-3B-Instruct \
+SAVE_DIR=/mnt/runs/caprl-image-smoke \
+bash scripts/train_caprl_image.sh \
+    data.train_max_samples=16 \
+    data.max_response_length=512 \
+    actor_rollout_ref.actor.optim.lr_warmup_steps=0 \
+    trainer.total_training_steps=2 \
+    trainer.rollout_data_dir=/mnt/runs/caprl-image-smoke/rollouts
+```
+
+Append `--cfg job --resolve` to inspect the effective Hydra config before
+loading models. For a reward service on another host, set `REWARD_REMOTE_URL`
+to its full `/get_reward` URL.
+
+### Check the result before scaling up
+
+- Verify that captions describe the pictured content and that scores vary
+  within at least one group. In the rollout JSONL, you can identify captions
+  from the same image by their shared `gts` (QA ground truth). An entire group
+  with the same reward has zero GRPO advantage. If every group ties, inspect
+  the captions and QA service output before increasing the workload.
+- Look for a finite `actor/grad_norm` and `actor/kl_loss` in each completed
+  step. KL can start near zero because the actor and frozen reference use
+  the same weights. The final smoke checkpoint should be under
+  `global_step_2/actor/`, with the inference export under `huggingface/`.
+- Compare the rollout, reward, reference and update times after startup.
+  Each training step issues `4 × 8 × 8 = 256` QA generations. If QA dominates,
+  reducing caption batch size reduces the number of QA generations per step
+  while retaining the eight answers that determine each caption's score.
+  If the actor update runs out of memory, enable FSDP2 CPU offload or lower the
+  response limit for the smoke test. If rollout runs out of memory, inspect
+  vLLM's memory allocation and reduce `rollout.max_num_seqs` under
+  `actor_rollout_ref` before growing the batch.
+- For a longer run, download all shards and use a quoted
+  `DATASET='/mnt/data/CapRL-QA-75K/train-*.parquet'` glob. Remove the smoke
+  overrides to use the configured 4096-token response limit and 20 warmup
+  steps. Record the source revisions and effective config. For validation,
+  pass a held-out `VAL_DATASET` and set `trainer.test_freq`. Select a checkpoint
+  interval and retention that fit the disk.

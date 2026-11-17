@@ -57,7 +57,7 @@ def get_response_from_query(q: str):
     return response.strip()
 
 
-def shuffle_options(question, answer):
+def shuffle_options(question, answer, *, fallback_label="F"):
     question = question.replace('\n   - E) Can not answer based on the caption', '')
     question = question.replace('\n   - F) Can not answer based on the caption', '')
     lines = question.split('\n')
@@ -75,29 +75,25 @@ def shuffle_options(question, answer):
         else:
             print(lines)
             raise ValueError(f"ERROR: {opt}")
-    correct_answer_label = answer
-    if correct_answer_label not in original_options:
+    if fallback_label is None:
+        fallback_label = chr(ord("A") + len(original_options))
+    fallback_option = f"\n   - {fallback_label}) Can not answer based on the caption"
+    if answer not in original_options:
         logger.warning(
             "shuffle_options: label %r not in parsed options %s; skipping shuffle (question/label mismatch or format).",
-            correct_answer_label,
+            answer,
             sorted(original_options.keys()),
         )
-        return [question + "\n   - F) Can not answer based on the caption", answer]
-    correct_answer_text = original_options[correct_answer_label]
+        return [question + fallback_option, answer]
     shuffled_items = list(original_options.items())
     random.shuffle(shuffled_items)
-    new_labels = ['A', 'B', 'C', 'D', 'E', 'F']
-    new_options = {}
-    new_answer = ''
-    for i, (_, content) in enumerate(shuffled_items):
-        label = new_labels[i]
-        new_options[label] = content
-        if content == correct_answer_text:
-            new_answer = label
     new_question_lines = [q_text]
-    for label in new_options:
-        new_question_lines.append(f"   - {label}) {new_options[label]}")
-    return ['\n'.join(new_question_lines) + '\n   - F) Can not answer based on the caption', new_answer]
+    for i, (original_label, content) in enumerate(shuffled_items):
+        label = chr(ord("A") + i)
+        new_question_lines.append(f"   - {label}) {content}")
+        if original_label == answer:
+            new_answer = label
+    return ["\n".join(new_question_lines) + fallback_option, new_answer]
 
 
 sampling_params = SamplingParams(
@@ -180,7 +176,11 @@ PROMPT_VIDEO = """<|im_start|>user
         The answer is"""
 
 
-def parse_easy(answer, gt):
+def parse_easy(answer, gt, *, require_leading_label=False):
+    if require_leading_label:
+        label = re.match(r"\s*([A-I])\b", answer)
+        return int(label is not None and label[1] == gt)
+
     pattern1 = re.compile(r'[A-I]')
     res = pattern1.findall(answer)
     if len(res) > 0:
@@ -558,7 +558,8 @@ class RewardModelProxy:
         return records
 
     def get_reward(self, prompts, queries, labels):
-        prompt = PROMPT_VIDEO if self.task == "video" else PROMPT_IMAGE
+        image_task = self.task == "image"
+        prompt = PROMPT_IMAGE if image_task else PROMPT_VIDEO
         inputs = []
         answers = []
         input_meta = []
@@ -576,7 +577,7 @@ class RewardModelProxy:
             generated_text = [out.outputs[0].text for out in outputs]
             temp_rewards = []
             for answer, gt in zip(generated_text, answers):
-                temp_rewards.append(parse_easy(answer, gt))
+                temp_rewards.append(parse_easy(answer, gt, require_leading_label=image_task))
             rewards = []
             for qa_n in qa_num:
                 rewards.append(np.mean(temp_rewards[:qa_n]))
@@ -585,11 +586,12 @@ class RewardModelProxy:
             fixed_qa_num = None
         else:
             qa_num = self.qa_num
+            fallback_label = None if image_task else "F"
             for cap, qa in prompts:
                 for i in range(qa_num):
                     q, a = random.choice(qa)
                     if self.shuffle_qa:
-                        q, a = shuffle_options(q, a)
+                        q, a = shuffle_options(q, a, fallback_label=fallback_label)
                     temp = prompt.format(cap, q)
                     inputs.append({"prompt": temp})
                     answers.append(a)
@@ -598,7 +600,7 @@ class RewardModelProxy:
             generated_text = [out.outputs[0].text for out in outputs]
             rewards = []
             for answer, gt in zip(generated_text, answers):
-                rewards.append(parse_easy(answer, gt))
+                rewards.append(parse_easy(answer, gt, require_leading_label=image_task))
             rewards = torch.Tensor(rewards).view(-1, qa_num).mean(dim=-1).view(-1).tolist()
             qa_num_per_caption = None
             fixed_qa_num = qa_num
@@ -714,6 +716,8 @@ def run_worker_server(args, rank, gpu_ids):
                 rewards, generated_text, extra = reward_model.get_reward(prompts, queries, labels)
             except Exception as e:
                 logger.error(f"Worker {rank}: get_reward failed: {e}", exc_info=True)
+                if reward_model.task == "image":
+                    raise
                 n = len(prompts) if prompts else 0
                 rewards = [0.0] * n
                 generated_text = [""] * n
@@ -920,7 +924,11 @@ if __name__ == "__main__":
             raise ValueError(f"GPUs ({num_gpus_available}) not divisible by tp ({args.tp}).")
         num_local_workers = num_gpus_available // args.tp
         print(f'Found {num_gpus_available} GPUs. Starting {num_local_workers} worker processes with TP={args.tp}...')
-        gpu_ids = list(range(num_gpus_available))
+        visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if visible_devices is None:
+            gpu_ids = [str(i) for i in range(num_gpus_available)]
+        else:
+            gpu_ids = visible_devices.split(",")[:num_gpus_available]
         gpu_groups = [gpu_ids[i:i + args.tp] for i in range(0, len(gpu_ids), args.tp)]
         processes = [mp.Process(target=run_worker_server, args=(args, i, gpu_groups[i])) for i in range(num_local_workers)]
         for p in processes:
