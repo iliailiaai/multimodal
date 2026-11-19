@@ -67,8 +67,8 @@ Important reward variables:
 - `REWARD_SCORE_MODE`: defaults to `qa`. Use `vl_judge` for direct VLM judge
   scoring.
 - `REWARD_TASK`: defaults to `video`; set to `image` for image caption training.
-- `REWARD_QA_NUM`: sampling rounds in `qa` mode. Defaults
-  to `8`.
+- `REWARD_QA_NUM` sets the number of questions sampled per caption. Image runs
+  default to `4` and video runs to `8`.
 - `FORMAT_REWARD_WEIGHT`: video timestamp format reward weight. Defaults to
   `0.2`. For video captions, the unweighted format reward is
   `0.5 * N_valid / max(N_all, 1) + 0.5 * I_chrono`, where `N_all` is the
@@ -148,13 +148,12 @@ and divides by the standard deviation of its rewards. It adds a separate k3 KL
 loss to the policy update using a frozen copy of the starting caption model.
 The initial coefficient of `0.001` comes from verl.
 
-The training score is QA accuracy over eight independently sampled, shuffled
+The training score is QA accuracy over four independently sampled, shuffled
 questions plus a length bonus. The bonus is `0.2` through 2048 caption tokens,
 falls linearly to zero at 3072 tokens and stays at zero for longer captions.
 Token counts use the tokenizer of `CAPTION_MODEL` by default. Set
-`REWARD_LENGTH_WEIGHT=0` for QA-only runs. To preserve strict QA ordering
-between individual captions, use a weight below `1 / REWARD_QA_NUM`, such as
-`0.1` for eight questions.
+`REWARD_LENGTH_WEIGHT=0` for QA-only runs. With four questions, one correct
+answer adds `0.25` to the score, more than the maximum length bonus of `0.2`.
 
 ### Prepare the server
 
@@ -173,7 +172,8 @@ between individual captions, use a weight below `1 / REWARD_QA_NUM`, such as
 - GPU 0 runs the trainable VLM, its frozen reference and vLLM caption rollout.
   vLLM releases memory during the update, then receives the updated captioner
   weights for the next rollout. GPU 1 serves the fixed QA model and receives
-  caption text and questions. For a 40 GB training GPU, add
+  caption text and questions. The image recipe uses fused AdamW to reduce
+  peak memory during the optimizer step. For a 40 GB training GPU, add
   `actor_rollout_ref.actor.fsdp_config.offload_policy=true` to the training
   command to use CPU RAM for the trainable model's stored parameters,
   gradients and optimizer state. This trades throughput for GPU memory.
@@ -203,7 +203,7 @@ CUDA_VISIBLE_DEVICES=1 \
 REWARD_TASK=image \
 REWARD_SCORE_MODE=qa \
 REWARD_MODEL=/mnt/models/Qwen2.5-3B-Instruct \
-REWARD_QA_NUM=8 \
+REWARD_QA_NUM=4 \
 REWARD_SHUFFLE_QA=1 \
 bash scripts/start_reward_serve_rm.sh
 ```
@@ -256,9 +256,9 @@ to its full `/get_reward` URL.
   the same weights. The final smoke checkpoint should be under
   `global_step_2/actor/`, with the inference export under `huggingface/`.
 - Compare the rollout, reward, reference and update times after startup.
-  Each training step issues `4 × 8 × 8 = 256` QA generations. If QA dominates,
+  Each training step issues `4 × 8 × 4 = 128` QA generations. If QA dominates,
   reducing caption batch size reduces the number of QA generations per step
-  while retaining the eight answers that determine each caption's score.
+  while retaining the four answers that determine each caption's score.
   If the actor update runs out of memory, enable FSDP2 CPU offload or lower the
   response limit for the smoke test. If rollout runs out of memory, inspect
   vLLM's memory allocation and reduce `rollout.max_num_seqs` under

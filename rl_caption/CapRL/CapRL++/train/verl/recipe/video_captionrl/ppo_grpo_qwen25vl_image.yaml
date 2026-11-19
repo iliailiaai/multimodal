@@ -54,6 +54,8 @@ actor_rollout_ref:
       min_lr_ratio: 0.1
       betas: [0.9, 0.95]
       weight_decay: 0.0
+      override_optimizer_config:
+        fused: true
     checkpoint:
       save_contents: [model, optimizer, extra, hf_model]
   ref:
@@ -63,6 +65,7 @@ actor_rollout_ref:
   rollout:
     name: vllm
     mode: async
+    tensor_model_parallel_size: 1
     n: 8
     temperature: 1.0
     top_p: 1.0
