@@ -248,8 +248,9 @@ to its full `/get_reward` URL.
 
 - Verify that captions describe the pictured content and that scores vary
   within at least one group. In the rollout JSONL, you can identify captions
-  from the same image by their shared `gts` (QA ground truth). An entire group
-  with the same reward has zero GRPO advantage. If every group ties, inspect
+  from the same image by their shared `gts` (QA ground truth). Equal rewards
+  give zero advantage in exact arithmetic. Float32 rounding can leave the same
+  nonzero advantage for every caption in a tied group. If every group ties, inspect
   the captions and QA service output before increasing the workload.
 - Look for a finite `actor/grad_norm` and `actor/kl_loss` in each completed
   step. KL can start near zero because the actor and frozen reference use
