@@ -231,6 +231,17 @@ class ClearMLLogger:
         self._task.close()
 
 
+def _json_metric_value(value: Any):
+
+    import numpy as np
+    import torch
+
+    if isinstance(value, (torch.Tensor, np.ndarray, np.generic)):
+        return value.tolist()
+
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 class FileLogger:
     def __init__(self, project_name: str, experiment_name: str):
         self.project_name = project_name
@@ -243,11 +254,11 @@ class FileLogger:
             os.makedirs(directory, exist_ok=True)
             self.filepath = os.path.join(directory, f"{self.experiment_name}.jsonl")
             print(f"Creating file logger at {self.filepath}")
-        self.fp = open(self.filepath, "w")
+        self.fp = open(self.filepath, "w", buffering=1)
 
     def log(self, data, step):
         data = {"step": step, "data": data}
-        self.fp.write(json.dumps(data) + "\n")
+        self.fp.write(json.dumps(data, default=_json_metric_value) + "\n")
 
     def finish(self):
         self.fp.close()
