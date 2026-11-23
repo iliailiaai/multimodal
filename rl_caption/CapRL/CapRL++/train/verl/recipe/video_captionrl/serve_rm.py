@@ -347,6 +347,9 @@ class RewardModelProxy:
                 model=args.reward_pretrain,
                 tensor_parallel_size=args.tp,
                 trust_remote_code=True,
+                gpu_memory_utilization=args.qa_gpu_memory_utilization,
+                max_model_len=args.qa_max_model_len,
+                max_num_seqs=args.qa_max_num_seqs,
             )
         self.processor = AutoProcessor.from_pretrained(args.reward_pretrain, trust_remote_code=True)
 
@@ -865,6 +868,24 @@ if __name__ == "__main__":
     parser.add_argument("--shuffle_qa", action="store_true", default=False)
     parser.add_argument("--all_qa", action="store_true", default=False)
     parser.add_argument("--qa_num", type=int, default=8)
+    parser.add_argument(
+        "--qa_gpu_memory_utilization",
+        type=float,
+        default=os.environ.get("REWARD_QA_GPU_MEMORY_UTILIZATION", "0.9"),
+        help="Fraction of GPU memory budgeted for the text QA vLLM instance.",
+    )
+    parser.add_argument(
+        "--qa_max_model_len",
+        type=int,
+        default=os.environ.get("REWARD_QA_MAX_MODEL_LEN"),
+        help="Maximum total tokens per QA request. Defaults to the model context length.",
+    )
+    parser.add_argument(
+        "--qa_max_num_seqs",
+        type=int,
+        default=os.environ.get("REWARD_QA_MAX_NUM_SEQS"),
+        help="Maximum concurrent QA sequences. Defaults to the vLLM scheduler setting.",
+    )
     parser.add_argument("--tp", type=int, default=1)
     parser.add_argument("--master_host", type=str, default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
