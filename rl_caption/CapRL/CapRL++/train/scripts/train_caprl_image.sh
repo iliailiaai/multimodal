@@ -22,7 +22,7 @@ export TENSORBOARD_DIR="${TENSORBOARD_DIR:-${SAVE_DIR}/tensorboard}"
 
 val_args=(data.val_max_samples=8)
 if [[ -n "${VAL_DATASET:-}" ]]; then
-    val_args=(trainer.val_before_train=true trainer.test_freq=200)
+    val_args=(trainer.val_before_train=true trainer.test_freq=50)
 fi
 
 cd "${VERL_ROOT}"

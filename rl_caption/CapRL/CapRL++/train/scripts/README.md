@@ -277,5 +277,7 @@ to its full `/get_reward` URL.
   `DATASET='/mnt/data/CapRL-QA-75K/train-*.parquet'` glob. Remove the smoke
   overrides to use the configured 4096-token response limit and 20 warmup
   steps. Record the source revisions and effective config. For validation,
-  pass a held-out `VAL_DATASET` excluded from training. The image launcher evaluates up to 256 images before training, every 200 steps and at the end. TensorBoard events are saved under `$SAVE_DIR/tensorboard`. Select a checkpoint
-  interval and retention that fit the disk.
+  pass a held-out `VAL_DATASET` excluded from training. The image launcher evaluates
+  up to 256 images before training, every 50 steps and at the end. This scores each
+  checkpoint at the default save interval. TensorBoard events are saved under
+  `$SAVE_DIR/tensorboard`. Select a checkpoint interval and retention that fit the disk.
