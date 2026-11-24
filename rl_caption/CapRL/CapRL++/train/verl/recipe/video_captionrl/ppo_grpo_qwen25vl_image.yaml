@@ -58,7 +58,7 @@ actor_rollout_ref:
       override_optimizer_config:
         fused: true
     checkpoint:
-      save_contents: [model, optimizer, extra, hf_model]
+      save_contents: [model, optimizer, extra]
   ref:
     log_prob_micro_batch_size_per_gpu: 1
     fsdp_config:
@@ -95,6 +95,7 @@ reward_model:
 
 trainer:
   caprl_image_metrics: true
+  keep_latest_actor_optimizer_only: true
   nnodes: 1
   n_gpus_per_node: 1
   total_epochs: 1

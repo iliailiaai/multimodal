@@ -167,8 +167,10 @@ answer adds `0.25` to the score, more than the maximum length bonus of `0.2`.
   process. [vLLM installation](https://docs.vllm.ai/en/v0.11.0/getting_started/installation/gpu.html), [FlashAttention installation](https://github.com/Dao-AILab/flash-attention#installation-and-features)
 - Check `nvidia-smi` and available disk space before starting. Put the HF cache,
   data and checkpoint directories on a persistent disk. The full corpus is
-  about 24 GB, the loader also caches Arrow data, and a checkpoint with the
-  optimizer and HF export can take tens of GB.
+  about 24 GB, and the loader also caches Arrow data. Each checkpoint retains
+  the FSDP model weights. The previous AdamW state is removed after the next
+  complete checkpoint is published, so allow room for both optimizer states
+  during a save.
 - GPU 0 runs the trainable VLM, its frozen reference and vLLM caption rollout.
   vLLM releases memory during the update, then receives the updated captioner
   weights for the next rollout. GPU 1 serves the fixed QA model and receives
@@ -255,7 +257,14 @@ to its full `/get_reward` URL.
 - Look for a finite `actor/grad_norm` and `actor/kl_loss` in each completed
   step. KL can start near zero because the actor and frozen reference use
   the same weights. The final smoke checkpoint should be under
-  `global_step_2/actor/`, with the inference export under `huggingface/`.
+  `global_step_2/actor/`. Use the existing merger to export a selected
+  checkpoint for inference when needed.
+
+  ```bash
+  python -m verl.model_merger merge --backend fsdp \
+      --local_dir "$SAVE_DIR/global_step_2/actor" \
+      --target_dir /mnt/runs/caprl-image-smoke/merged-hf
+  ```
 - Compare the rollout, reward, reference and update times after startup.
   Each training step issues `4 × 8 × 4 = 128` QA generations. If QA dominates,
   reducing caption batch size reduces the number of QA generations per step

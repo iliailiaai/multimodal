@@ -15,6 +15,9 @@
 import os
 import random
 import shutil
+import uuid
+import warnings
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -202,6 +205,41 @@ def get_checkpoint_tracker_filename(root_path: str):
     Tracker file rescords the latest chckpoint during training to restart from.
     """
     return os.path.join(root_path, "latest_checkpointed_iteration.txt")
+
+
+def publish_latest_checkpoint(root_path: str, step: int) -> None:
+    """Publish a fully written checkpoint so resume never reads a partial tracker."""
+
+    tracker = Path(get_checkpoint_tracker_filename(root_path))
+    temporary_tracker = tracker.with_name(f".{tracker.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary_tracker.open("x", encoding="ascii") as file:
+            file.write(str(step))
+        temporary_tracker.replace(tracker)
+    finally:
+        temporary_tracker.unlink(missing_ok=True)
+
+
+def prune_previous_actor_optimizers(root_path: str, latest_step: int) -> None:
+    """Discard older FSDP actor optimizer shards after publishing the new checkpoint."""
+
+    root = Path(root_path)
+    shard_pattern = "optim_world_size_[0-9]*_rank_[0-9]*.pt"
+    latest_actor = root / f"global_step_{latest_step}" / "actor"
+    if not any(latest_actor.glob(shard_pattern)):
+        return
+
+    for checkpoint in root.glob("global_step_*"):
+        step = checkpoint.name.removeprefix("global_step_")
+        actor_dir = checkpoint / "actor"
+        if not step.isdecimal() or int(step) >= latest_step or checkpoint.is_symlink() or actor_dir.is_symlink():
+            continue
+
+        for optimizer_shard in actor_dir.glob(shard_pattern):
+            try:
+                optimizer_shard.unlink(missing_ok=True)
+            except OSError as error:
+                warnings.warn(f"Could not remove old actor optimizer shard {optimizer_shard}: {error}", stacklevel=2)
 
 
 def should_save_ckpt_esi(max_steps_duration: float, save_ckpt_duration: float = 60, redundant_time: float = 0) -> bool:
