@@ -1680,10 +1680,12 @@ class RayPPOTrainer:
                 metrics.update(compute_data_metrics(batch=batch, use_critic=self.use_critic))
                 if image_metrics is not None:
                     rewards = batch.batch["token_level_rewards"].sum(dim=-1).detach().cpu().tolist()
+                    image_tokens = batch.batch["prompts"] == self.processor.image_token_id
                     caption_metrics = image_metrics.update(
                         batch.non_tensor_batch["uid"],
                         rewards,
                         batch.non_tensor_batch["cap_tokens"],
+                        image_tokens.sum(dim=-1).cpu().numpy(),
                         metrics,
                     )
                     metrics.update(caption_metrics)
