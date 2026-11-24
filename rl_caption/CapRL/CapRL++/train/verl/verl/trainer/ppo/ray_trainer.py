@@ -1292,6 +1292,12 @@ class RayPPOTrainer:
         # load checkpoint before doing anything
         self._load_checkpoint()
 
+        image_metrics = None
+        if self.config.trainer.get("caprl_image_metrics", False):
+            from recipe.video_captionrl.image_metrics import ImageGRPOMetrics
+
+            image_metrics = ImageGRPOMetrics()
+
         current_epoch = self.global_steps // len(self.train_dataloader)
 
         # perform validation before training
@@ -1672,6 +1678,16 @@ class RayPPOTrainer:
                 )
                 # collect metrics
                 metrics.update(compute_data_metrics(batch=batch, use_critic=self.use_critic))
+                if image_metrics is not None:
+                    rewards = batch.batch["token_level_rewards"].sum(dim=-1).detach().cpu().tolist()
+                    caption_metrics = image_metrics.update(
+                        batch.non_tensor_batch["uid"],
+                        rewards,
+                        batch.non_tensor_batch["cap_tokens"],
+                        metrics,
+                    )
+                    metrics.update(caption_metrics)
+
                 metrics.update(compute_timing_metrics(batch=batch, timing_raw=timing_raw))
                 # TODO: implement actual tflpo and theoretical tflpo
                 n_gpus = self.resource_pool_manager.get_n_gpus()

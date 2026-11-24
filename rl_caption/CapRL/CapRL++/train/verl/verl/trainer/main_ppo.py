@@ -313,9 +313,11 @@ class TaskRunner:
         reward_fn = load_reward_manager(
             config, tokenizer, num_examine=0, **config.reward_model.get("reward_kwargs", {})
         )
-        val_reward_fn = load_reward_manager(
-            config, tokenizer, num_examine=1, **config.reward_model.get("reward_kwargs", {})
-        )
+        val_reward_kwargs = dict(config.reward_model.get("reward_kwargs", {}))
+        if config.trainer.get("caprl_image_metrics", False):
+            val_reward_kwargs["fixed_validation_qa"] = True
+
+        val_reward_fn = load_reward_manager(config, tokenizer, num_examine=1, **val_reward_kwargs)
 
         resource_pool_manager = self.init_resource_pool_mgr(config)
 
@@ -338,6 +340,12 @@ class TaskRunner:
             is_train=False,
             max_samples=config.data.get("val_max_samples", -1),
         )
+        validation_enabled = config.trainer.val_before_train or config.trainer.test_freq > 0
+        if config.trainer.get("caprl_image_metrics", False) and validation_enabled:
+            val_ids = set(val_dataset.dataframe["id"])
+            if not val_ids.isdisjoint(train_dataset.dataframe["id"]):
+                raise ValueError("VAL_DATASET contains image IDs used for training. Use held-out images.")
+
         train_sampler = create_rl_sampler(config.data, train_dataset)
 
         # Initialize the PPO trainer.

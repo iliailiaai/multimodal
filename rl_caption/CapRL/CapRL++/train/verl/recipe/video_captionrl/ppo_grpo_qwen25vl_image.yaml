@@ -10,7 +10,8 @@ data:
   train_files: "${oc.env:DATASET}"
   val_files: "${oc.env:VAL_DATASET,${data.train_files}}"
   train_batch_size: 4
-  val_max_samples: 8
+  val_max_samples: 256
+  val_batch_size: 8
   max_prompt_length: 2048
   max_response_length: 4096
   dataloader_num_workers: 2
@@ -93,6 +94,7 @@ reward_model:
   use_reward_loop: false
 
 trainer:
+  caprl_image_metrics: true
   nnodes: 1
   n_gpus_per_node: 1
   total_epochs: 1
@@ -102,4 +104,4 @@ trainer:
   default_local_dir: "${oc.env:SAVE_DIR}"
   project_name: caprl_image
   experiment_name: qwen25vl_3b_grpo
-  logger: [console]
+  logger: [console, tensorboard]

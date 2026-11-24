@@ -18,9 +18,17 @@ export CAPTION_MODEL="${CAPTION_MODEL:-Qwen/Qwen2.5-VL-3B-Instruct}"
 export REWARD_LENGTH_TOKENIZER_PATH="${REWARD_LENGTH_TOKENIZER_PATH:-${CAPTION_MODEL}}"
 export REWARD_LENGTH_WEIGHT="${REWARD_LENGTH_WEIGHT:-0.2}"
 
+export TENSORBOARD_DIR="${TENSORBOARD_DIR:-${SAVE_DIR}/tensorboard}"
+
+val_args=(data.val_max_samples=8)
+if [[ -n "${VAL_DATASET:-}" ]]; then
+    val_args=(trainer.val_before_train=true trainer.test_freq=200)
+fi
+
 cd "${VERL_ROOT}"
 exec python -m verl.trainer.main_ppo \
     --config-path="${VERL_ROOT}/recipe/video_captionrl" \
     --config-name=ppo_grpo_qwen25vl_image \
     trainer.n_gpus_per_node="${#train_devices[@]}" \
+    "${val_args[@]}" \
     "$@"

@@ -57,7 +57,7 @@ def get_response_from_query(q: str):
     return response.strip()
 
 
-def shuffle_options(question, answer, *, fallback_label="F"):
+def shuffle_options(question, answer, *, fallback_label="F", rng=random):
     question = question.replace('\n   - E) Can not answer based on the caption', '')
     question = question.replace('\n   - F) Can not answer based on the caption', '')
     lines = question.split('\n')
@@ -86,7 +86,7 @@ def shuffle_options(question, answer, *, fallback_label="F"):
         )
         return [question + fallback_option, answer]
     shuffled_items = list(original_options.items())
-    random.shuffle(shuffled_items)
+    rng.shuffle(shuffled_items)
     new_question_lines = [q_text]
     for i, (original_label, content) in enumerate(shuffled_items):
         label = chr(ord("A") + i)
@@ -560,12 +560,13 @@ class RewardModelProxy:
                 records.append(row)
         return records
 
-    def get_reward(self, prompts, queries, labels):
+    def get_reward(self, prompts, queries, labels, *, fixed_validation_qa=False):
         image_task = self.task == "image"
         prompt = PROMPT_IMAGE if image_task else PROMPT_VIDEO
         inputs = []
         answers = []
         input_meta = []
+        decode = SamplingParams(temperature=0, max_tokens=10) if fixed_validation_qa else sampling_params
 
         if self.all_qa:
             qa_num = []
@@ -576,7 +577,7 @@ class RewardModelProxy:
                     inputs.append({"prompt": temp})
                     answers.append(a)
                     input_meta.append((cap, q, a))
-            outputs = self.llm.generate(inputs, sampling_params=sampling_params, use_tqdm=False)
+            outputs = self.llm.generate(inputs, sampling_params=decode, use_tqdm=False)
             generated_text = [out.outputs[0].text for out in outputs]
             temp_rewards = []
             for answer, gt in zip(generated_text, answers):
@@ -591,15 +592,17 @@ class RewardModelProxy:
             qa_num = self.qa_num
             fallback_label = None if image_task else "F"
             for cap, qa in prompts:
+                # Identical ground truth gets the same questions and option order across checkpoints.
+                rng = random.Random(json.dumps(qa, ensure_ascii=False)) if fixed_validation_qa else random
                 for i in range(qa_num):
-                    q, a = random.choice(qa)
+                    q, a = rng.choice(qa)
                     if self.shuffle_qa:
-                        q, a = shuffle_options(q, a, fallback_label=fallback_label)
+                        q, a = shuffle_options(q, a, fallback_label=fallback_label, rng=rng)
                     temp = prompt.format(cap, q)
                     inputs.append({"prompt": temp})
                     answers.append(a)
                     input_meta.append((cap, q, a))
-            outputs = self.llm.generate(inputs, sampling_params=sampling_params, use_tqdm=False)
+            outputs = self.llm.generate(inputs, sampling_params=decode, use_tqdm=False)
             generated_text = [out.outputs[0].text for out in outputs]
             rewards = []
             for answer, gt in zip(generated_text, answers):
@@ -716,7 +719,9 @@ def run_worker_server(args, rank, gpu_ids):
             queries = data.get("query")
             labels = data.get("labels")
             try:
-                rewards, generated_text, extra = reward_model.get_reward(prompts, queries, labels)
+                rewards, generated_text, extra = reward_model.get_reward(
+                    prompts, queries, labels, fixed_validation_qa=data.get("fixed_validation_qa", False)
+                )
             except Exception as e:
                 logger.error(f"Worker {rank}: get_reward failed: {e}", exc_info=True)
                 if reward_model.task == "image":
@@ -825,7 +830,12 @@ def run_master_server(args):
             end_idx = min(start_idx + chunk_size, num_prompts)
             if start_idx >= num_prompts:
                 break
-            chunks.append({"prompts": prompts[start_idx:end_idx], "query": queries, "labels": labels})
+            chunks.append({
+                "prompts": prompts[start_idx:end_idx],
+                "query": queries,
+                "labels": labels,
+                "fixed_validation_qa": data.get("fixed_validation_qa", False),
+            })
 
         async with httpx.AsyncClient() as session:
             tasks_list = [send_to_worker(session, worker_urls[i], chunks[i], i) for i in range(len(chunks))]

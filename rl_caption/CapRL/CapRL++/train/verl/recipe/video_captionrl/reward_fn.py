@@ -590,7 +590,7 @@ def _ground_truth_to_qa_list(ground_truth: Union[List, Any]) -> List[Tuple[str, 
 
 
 def _call_openrlhf_reward_server(
-    solution_str_list: List[str], ground_truth_list: List[Any], url: str
+    solution_str_list: List[str], ground_truth_list: List[Any], url: str, *, fixed_validation_qa: bool = False
 ) -> Tuple[List[float], List[float], Optional[List[float]]]:
     """
     Call the QA reward server.
@@ -605,6 +605,8 @@ def _call_openrlhf_reward_server(
         else:
             prompts_payload.append([solution_str, qa_list])
     payload = {"prompts": prompts_payload, "query": [], "labels": []}
+    if fixed_validation_qa:
+        payload["fixed_validation_qa"] = True
     try:
         resp = requests.post(url, json=payload, headers={"Content-Type": "application/json"}, timeout=1800)
         resp.raise_for_status()
@@ -762,9 +764,12 @@ def compute_score(
         return rows
 
     if REWARD_REMOTE_URL:
-        if is_single:
+        fixed_qa = kwargs.get("fixed_validation_qa", False)
+        if is_single and not fixed_qa:
             return _get_qa_batcher().submit(solution_str_list[0], ground_truth_list[0])
-        final, qa, fmt = _call_openrlhf_reward_server(solution_str_list, ground_truth_list, REWARD_REMOTE_URL)
+        final, qa, fmt = _call_openrlhf_reward_server(
+            solution_str_list, ground_truth_list, REWARD_REMOTE_URL, fixed_validation_qa=fixed_qa
+        )
         return _remote_result_to_output(final, qa, fmt, is_single, solution_str_list)
 
     async def _batch_compute():

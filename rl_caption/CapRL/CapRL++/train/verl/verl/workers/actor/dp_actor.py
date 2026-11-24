@@ -432,6 +432,7 @@ class DataParallelPPOActor(BasePPOActor):
         on_policy = len(mini_batches) == 1 and self.config.ppo_epochs == 1
 
         metrics = {
+            "actor/total_loss": 0.0,
             "actor/pg_loss": 0.0,
             "actor/kl_loss": 0.0,
         }
@@ -546,6 +547,7 @@ class DataParallelPPOActor(BasePPOActor):
                     else:
                         loss.backward()
 
+                    metrics["actor/total_loss"] += loss.detach().item()
                     metrics["actor/pg_loss"] += pg_loss.detach().item() * loss_scale_factor
                     append_to_dict(metrics, micro_batch_metrics)
 
