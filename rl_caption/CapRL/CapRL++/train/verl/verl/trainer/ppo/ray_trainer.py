@@ -1698,6 +1698,7 @@ class RayPPOTrainer:
                         batch.non_tensor_batch["cap_tokens"],
                         image_tokens.sum(dim=-1).cpu().numpy(),
                         metrics,
+                        qa_scores=batch.non_tensor_batch["qa_reward"],
                     )
                     metrics.update(caption_metrics)
 
