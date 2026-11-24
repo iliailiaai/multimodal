@@ -55,6 +55,7 @@ from verl.utils import tensordict_utils as tu
 from verl.utils.checkpoint.checkpoint_manager import (
     find_latest_ckpt_path,
     prune_previous_actor_optimizers,
+    prune_previous_checkpoints,
     publish_latest_checkpoint,
     should_save_ckpt_esi,
 )
@@ -968,6 +969,11 @@ class RayPPOTrainer:
         max_critic_ckpt_to_keep = (
             self.config.trainer.get("max_critic_ckpt_to_keep", None) if not remove_previous_ckpt_in_save else 1
         )
+        keep_latest_checkpoint_only = self.config.trainer.get("keep_latest_checkpoint_only", False)
+        if keep_latest_checkpoint_only:
+            # Rotate only after model, optimizer, dataloader and the resume tracker are saved.
+            max_actor_ckpt_to_keep = None
+            max_critic_ckpt_to_keep = None
 
         self.actor_rollout_wg.save_checkpoint(
             actor_local_path, actor_remote_path, self.global_steps, max_ckpt_to_keep=max_actor_ckpt_to_keep
@@ -1004,7 +1010,9 @@ class RayPPOTrainer:
             return
         publish_latest_checkpoint(checkpoint_dir, self.global_steps)
 
-        if self.config.trainer.get("keep_latest_actor_optimizer_only", False):
+        if keep_latest_checkpoint_only:
+            prune_previous_checkpoints(checkpoint_dir, self.global_steps)
+        elif self.config.trainer.get("keep_latest_actor_optimizer_only", False):
             prune_previous_actor_optimizers(checkpoint_dir, self.global_steps)
 
     def _load_checkpoint(self):

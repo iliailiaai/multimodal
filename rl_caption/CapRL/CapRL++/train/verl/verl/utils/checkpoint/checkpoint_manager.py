@@ -17,6 +17,7 @@ import random
 import shutil
 import uuid
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -220,6 +221,26 @@ def publish_latest_checkpoint(root_path: str, step: int) -> None:
         temporary_tracker.unlink(missing_ok=True)
 
 
+def _previous_checkpoint_dirs(root: Path, latest_step: int) -> Iterator[Path]:
+    for checkpoint in root.glob("global_step_*"):
+        step = checkpoint.name.removeprefix("global_step_")
+        if step.isascii() and step.isdecimal() and int(step) < latest_step:
+            if not checkpoint.is_symlink() and checkpoint.is_dir():
+                yield checkpoint
+
+
+def prune_previous_checkpoints(root_path: str, latest_step: int) -> None:
+    """Remove previous checkpoint directories once the latest full save is published."""
+
+    for checkpoint in _previous_checkpoint_dirs(Path(root_path), latest_step):
+        try:
+            shutil.rmtree(checkpoint)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            warnings.warn(f"Could not remove old checkpoint {checkpoint}: {error}", stacklevel=2)
+
+
 def prune_previous_actor_optimizers(root_path: str, latest_step: int) -> None:
     """Discard older FSDP actor optimizer shards after publishing the new checkpoint."""
 
@@ -229,10 +250,9 @@ def prune_previous_actor_optimizers(root_path: str, latest_step: int) -> None:
     if not any(latest_actor.glob(shard_pattern)):
         return
 
-    for checkpoint in root.glob("global_step_*"):
-        step = checkpoint.name.removeprefix("global_step_")
+    for checkpoint in _previous_checkpoint_dirs(root, latest_step):
         actor_dir = checkpoint / "actor"
-        if not step.isdecimal() or int(step) >= latest_step or checkpoint.is_symlink() or actor_dir.is_symlink():
+        if actor_dir.is_symlink():
             continue
 
         for optimizer_shard in actor_dir.glob(shard_pattern):

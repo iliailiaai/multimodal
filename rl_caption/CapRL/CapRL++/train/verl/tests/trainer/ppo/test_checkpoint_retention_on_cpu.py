@@ -29,6 +29,7 @@ class TestCheckpointRetention(unittest.TestCase):
                 "trainer": {
                     "default_local_dir": str(self.root),
                     "default_hdfs_dir": None,
+                    "keep_latest_checkpoint_only": False,
                     "keep_latest_actor_optimizer_only": True,
                 },
                 "actor_rollout_ref": {"actor": {"checkpoint": {"async_save": False}}},
@@ -68,9 +69,30 @@ class TestCheckpointRetention(unittest.TestCase):
 
     def test_dataloader_save_failure_preserves_previous_checkpoint(self):
 
+        self.trainer.config.trainer.keep_latest_checkpoint_only = True
+        self.trainer.config.trainer.max_actor_ckpt_to_keep = 1
+
         with patch("verl.trainer.ppo.ray_trainer.torch.save", side_effect=OSError("disk write failed")):
             with self.assertRaisesRegex(OSError, "disk write failed"):
                 RayPPOTrainer._save_checkpoint(self.trainer)
 
         self.assertEqual(find_latest_ckpt_path(self.root), str(self.root / "global_step_50"))
         self.assertTrue(self.old_optimizer.exists())
+        self.assertTrue(self.old_model.exists())
+
+    def test_keep_only_latest_complete_checkpoint(self):
+
+        self.trainer.config.trainer.keep_latest_checkpoint_only = True
+        self.trainer.config.trainer.max_actor_ckpt_to_keep = 1
+        unrelated = self.root / "tensorboard"
+        unrelated.mkdir()
+
+        RayPPOTrainer._save_checkpoint(self.trainer)
+
+        latest = self.root / "global_step_100"
+        self.assertEqual(find_latest_ckpt_path(self.root), str(latest))
+        self.assertTrue((latest / "data.pt").is_file())
+        self.assertTrue(self.new_optimizer.is_file())
+        self.assertFalse((self.root / "global_step_50").exists())
+        self.assertTrue(unrelated.is_dir())
+        self.assertIsNone(self.trainer.actor_rollout_wg.save_checkpoint.call_args.kwargs["max_ckpt_to_keep"])

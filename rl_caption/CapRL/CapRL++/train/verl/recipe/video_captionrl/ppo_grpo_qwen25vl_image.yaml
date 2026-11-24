@@ -95,7 +95,8 @@ reward_model:
 
 trainer:
   caprl_image_metrics: true
-  keep_latest_actor_optimizer_only: true
+  keep_latest_checkpoint_only: true
+  keep_latest_actor_optimizer_only: false
   nnodes: 1
   n_gpus_per_node: 1
   total_epochs: 1

@@ -167,10 +167,11 @@ answer adds `0.25` to the score, more than the maximum length bonus of `0.2`.
   process. [vLLM installation](https://docs.vllm.ai/en/v0.11.0/getting_started/installation/gpu.html), [FlashAttention installation](https://github.com/Dao-AILab/flash-attention#installation-and-features)
 - Check `nvidia-smi` and available disk space before starting. Put the HF cache,
   data and checkpoint directories on a persistent disk. The full corpus is
-  about 24 GB, and the loader also caches Arrow data. Each checkpoint retains
-  the FSDP model weights. The previous AdamW state is removed after the next
-  complete checkpoint is published, so allow room for both optimizer states
-  during a save.
+  about 24 GB, and the loader also caches Arrow data. The image recipe keeps the
+  latest complete checkpoint, including FSDP weights and AdamW state. The
+  previous checkpoint is removed after the next one is published, so allow
+  room for two full checkpoints during a save. Set
+  `trainer.keep_latest_checkpoint_only=false` to retain earlier weights.
 - GPU 0 runs the trainable VLM, its frozen reference and vLLM caption rollout.
   vLLM releases memory during the update, then receives the updated captioner
   weights for the next rollout. GPU 1 serves the fixed QA model and receives
