@@ -1,0 +1,193 @@
+"""Full 4 x 32 image run using the provisioned Planck B300 runtime."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+
+
+SCRIPT = Path(__file__).resolve()
+PROJECT = SCRIPT.parents[5]
+RUNTIME = PROJECT / ".cache/b300-local"
+RUNS = RUNTIME / "runs"
+PREVIOUS = RUNS / "image-grpo-6400-from-base"
+RUN = RUNS / "image-grpo-6400-rollout32"
+RAM_ROOT = Path(f"/run/user/{os.getuid()}")
+STAGING = RAM_ROOT / f"caprl-checkpoints-{RUN.name}"
+DATA = RAM_ROOT / f"caprl-data-{PREVIOUS.name}"
+TRAIN_FILES = [str(DATA / f"train-{i:02d}.parquet") for i in range(8)]
+STEPS = 1600
+
+
+def load_profile():
+
+    spec = importlib.util.spec_from_file_location("planck_image_profile", PREVIOUS / "run.py")
+    profile = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(profile)
+    profile.RUN = RUN
+    profile.FAST = STAGING
+
+    return profile
+
+
+def trainer(profile, config_only):
+
+    base = profile.load_previous("run")
+    base.RUN = RUN
+    base.STEPS = STEPS
+    command = base.training_cmd()
+    command[1] = str(SCRIPT.with_name("train_caprl_image_b300.sh"))
+    command = [arg for arg in command if "micro_batch_size_per_gpu=" not in arg]
+    command.extend([
+        f"data.train_files={json.dumps(TRAIN_FILES)}",
+        "trainer.resume_mode=disable",
+        "trainer.save_freq=400",
+        "trainer.test_freq=200",
+        "trainer.total_epochs=1",
+        "trainer.keep_latest_checkpoint_only=true",
+    ])
+    env = dict(
+        base.training_env(),
+        DATASET=TRAIN_FILES[0],
+        VAL_DATASET=str(DATA / "val.parquet"),
+        HF_DATASETS_CACHE=str(DATA / "hf-partitions"),
+    )
+    base.training_cmd = lambda: command
+    base.training_env = lambda: env
+
+    if config_only:
+        from omegaconf import OmegaConf
+
+        raw = subprocess.check_output(command + ["--cfg", "job", "--resolve"], env=env, text=True)
+        cfg = OmegaConf.create(raw)
+        assert cfg.trainer.default_local_dir == "/caprl-output/checkpoints"
+        assert (cfg.trainer.save_freq, cfg.trainer.test_freq, cfg.trainer.total_training_steps) == (400, 200, STEPS)
+        assert cfg.trainer.val_before_train and cfg.trainer.keep_latest_checkpoint_only and cfg.trainer.caprl_image_metrics
+        assert list(cfg.data.train_files) == TRAIN_FILES
+        assert cfg.data.train_batch_size == 4 and cfg.actor_rollout_ref.rollout.n == 32
+        assert cfg.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu == 32
+        print("Verified RAM checkpoint path, 4 x 32 training, validation every 200 and saving every 400.")
+        return
+
+    import image_mb_local_inner as bench
+
+    # The provisioned QA launcher reports its original microbatch in the start event.
+    log_event = bench.event
+
+    def event(phase, **fields):
+        if phase == "trainer_start":
+            fields["microbatch"] = 32
+        log_event(phase, **fields)
+
+    bench.event = event
+    base.UUID = os.environ["BENCH_GPU_UUID"]
+    base.train()
+
+
+def archive_until_final(profile, done, destination, expected_step):
+    """Drain committed RAM snapshots before reporting the final durable step."""
+
+    checkpoint = profile.load_previous("resume_fast")
+    with (profile.RUN / "archive.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        profile.archive()
+        # The trainer may publish its last tracker between the final poll and the exit check.
+        if done.exists() and checkpoint.tracker(profile.FAST / "checkpoints") > checkpoint.tracker(destination):
+            profile.archive()
+
+    if expected_step and checkpoint.tracker(destination) != expected_step:
+        raise RuntimeError(f"Expected checkpoint {expected_step} on NFS at {destination}")
+
+
+def main():
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("check", "launch", "train", "config", "archive"))
+    parser.add_argument("--gpu", type=int, default=3)
+    args = parser.parse_args()
+    profile = load_profile()
+
+    if args.mode in ("train", "config"):
+        trainer(profile, args.mode == "config")
+        return
+
+    checkpoint = profile.load_previous("resume_fast")
+    destination = checkpoint.DURABLE.parents[1] / RUN.name / "checkpoints"
+    done = RUN / "training-exit.json"
+
+    if args.mode == "archive":
+        if not done.is_file():
+            raise RuntimeError("Use archive after the trainer has exited.")
+        archive_until_final(profile, done, destination, STEPS if json.loads(done.read_text())["returncode"] == 0 else 0)
+        return
+
+    import image_mb_local_runtime as runtime
+
+    if not all(Path(path).is_file() for path in [*TRAIN_FILES, DATA / "val.parquet"]):
+        raise RuntimeError(f"Missing prepared train or validation data in {DATA}")
+
+    fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "-T", str(RAM_ROOT)], text=True).strip()
+    if fs != "tmpfs" or shutil.disk_usage(RAM_ROOT).free < 130 * 2**30:
+        raise RuntimeError(f"Checkpoint rotation needs 130 GiB free in tmpfs at {RAM_ROOT}")
+
+    runtime.GPU = args.gpu
+    check = args.mode == "check"
+    if not check:
+        runtime.nv.nvmlInit()
+        device = runtime.nv.nvmlDeviceGetHandleByIndex(args.gpu)
+        runtime.UUID = runtime.nv.nvmlDeviceGetUUID(device)
+
+    container = profile.container(runtime, "prepare" if check else "train")
+    container[-2:] = [str(SCRIPT), "config" if check else "train"]
+    if check:
+        subprocess.run(container, check=True)
+        return
+
+    if f"{STAGING}:/caprl-output" not in container:
+        raise RuntimeError("The training checkpoint volume must be on RAM.")
+    lock_path = Path(f"/tmp/arpt-gpu-{args.gpu}.lock")
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if runtime.pids():
+            raise RuntimeError(f"GPU {args.gpu} is occupied.")
+        if any(path.exists() for path in (RUN, STAGING, destination)):
+            raise FileExistsError("This run already has output. Its checkpoints must be preserved.")
+
+        RUN.mkdir(mode=0o700)
+        STAGING.mkdir(mode=0o700)
+        stop = threading.Event()
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            archive = workers.submit(archive_until_final, profile, done, destination, 0)
+            sampler = workers.submit(runtime.sample, RUN, stop)
+            code = -1
+            try:
+                with (RUN / "container.log").open("x") as out:
+                    code = subprocess.run(container, stdout=out, stderr=subprocess.STDOUT).returncode
+            finally:
+                stop.set()
+                try:
+                    if code == -1:
+                        runtime.temp_cleanup(RUN)
+                finally:
+                    done.write_text(json.dumps({"returncode": code}))
+                archive.result()
+                sampler.result()
+
+        if code:
+            raise SystemExit(code)
+        if checkpoint.tracker(destination) != STEPS:
+            raise RuntimeError(f"Final checkpoint missing from {destination}. RAM copy retained.")
+        checkpoint.checkpoint_files(destination / f"global_step_{STEPS}")
+        shutil.rmtree(STAGING)
+        print(f"Final checkpoint {STEPS} published at {destination}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
