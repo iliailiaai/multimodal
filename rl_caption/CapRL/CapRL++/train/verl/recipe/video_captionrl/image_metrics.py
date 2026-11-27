@@ -18,20 +18,16 @@ def _length_stats(prefix: str, values: np.ndarray) -> dict[str, float | int]:
     }
 
 
-def _qa_group_stats(scope: str, sizes: np.ndarray, spans: np.ndarray) -> dict[str, float | int]:
-    """Summarize one batch, omitting span metrics when their population is empty."""
+def _qa_span_metrics(scope: str, spans: list[int]) -> dict[str, float | int]:
+    """Summarize the length spans of nonempty QA groups in one batch."""
 
     prefix = f"grpo/qa_group/{scope}"
-    nonempty_spans = spans[sizes > 0]
+    nonempty_spans = np.asarray(spans, dtype=np.int64)
     positive_spans = nonempty_spans[nonempty_spans > 0]
     metrics = {
-        f"{prefix}/possible_groups": sizes.size,
         f"{prefix}/nonempty_groups": nonempty_spans.size,
         f"{prefix}/positive_span_groups": positive_spans.size,
     }
-
-    for limit in range(5):
-        metrics[f"{prefix}/size_le_{limit}_pct"] = 100 * np.count_nonzero(sizes <= limit) / sizes.size
 
     for name, values in (("span", nonempty_spans), ("positive_span", positive_spans)):
         if not values.size:
@@ -39,39 +35,37 @@ def _qa_group_stats(scope: str, sizes: np.ndarray, spans: np.ndarray) -> dict[st
 
         metrics[f"{prefix}/{name}_mean_tokens"] = float(values.mean())
 
-        for limit in (64, 128, 256):
-            metrics[f"{prefix}/{name}_lt_{limit}_pct"] = 100 * np.count_nonzero(values < limit) / values.size
+        if scope == "all":
+            for limit in (64, 128, 256):
+                metrics[f"{prefix}/{name}_lt_{limit}_pct"] = 100 * np.count_nonzero(values < limit) / values.size
 
     return metrics
 
 
 def _qa_metrics(lengths_by_image: dict[str, dict[float, list[int]]]) -> dict[str, float | int]:
-    """One cell per image and four-question QA score, including scores with no rollouts."""
+    """Average QA fractions by image and collect length spans for the five four-question scores."""
 
-    score_columns = {score: column for column, score in enumerate(_QA_SCORES)}
-    sizes = np.zeros((len(lengths_by_image), len(_QA_SCORES)), dtype=np.int64)
-    spans = np.zeros_like(sizes)
+    spans_by_score: dict[float, list[int]] = {score: [] for score in _QA_SCORES}
     qa_fractions = dict.fromkeys(_QA_SCORES, 0.0)
 
-    for row, groups in enumerate(lengths_by_image.values()):
+    for groups in lengths_by_image.values():
         image_size = sum(len(lengths) for lengths in groups.values())
 
         for score, lengths in groups.items():
             qa_fractions[score] = qa_fractions.get(score, 0.0) + len(lengths) / image_size
 
-            if score in score_columns:
-                column = score_columns[score]
-                sizes[row, column] = len(lengths)
-                spans[row, column] = max(lengths) - min(lengths)
+            if score in spans_by_score:
+                spans_by_score[score].append(max(lengths) - min(lengths))
 
     metrics = {
         f"grpo/qa_score_pct/{str(score).removesuffix('.0')}": 100 * fraction / len(lengths_by_image)
         for score, fraction in qa_fractions.items()
     }
-    metrics.update(_qa_group_stats("all", sizes, spans))
+    all_spans = [span for spans in spans_by_score.values() for span in spans]
+    metrics.update(_qa_span_metrics("all", all_spans))
 
-    for score, column in score_columns.items():
-        metrics.update(_qa_group_stats(str(score), sizes[:, column], spans[:, column]))
+    for score, spans in spans_by_score.items():
+        metrics.update(_qa_span_metrics(str(score), spans))
 
     return metrics
 
