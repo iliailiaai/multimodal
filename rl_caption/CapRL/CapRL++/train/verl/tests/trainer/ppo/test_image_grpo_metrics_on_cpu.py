@@ -80,3 +80,79 @@ class TestImageGRPOMetrics(unittest.TestCase):
         }
         self.assertEqual(actual, expected)
         self.assertEqual(sum(actual.values()), 100.0)
+
+    def test_qa_group_spans_and_sizes_with_interleaved_images(self):
+
+        metrics = ImageGRPOMetrics().update(
+            ["one", "two"] * 8,
+            [0.6] * 16,
+            [10, 222, 74, 222, 40, 1, 168, 64, 50, 10, 306, 267, 71, 13, 80, 18],
+            [100] * 16,
+            {"critic/rewards/mean": 0.6, "reward_decomp/qa_reward/mean": 0.5},
+            qa_scores=[0, 0.25, 0, 0.25, 0.25, 0.5, 0.25, 0.5, 0.5, 1, 0.5, 1, 0.75, 1, 1, 1],
+        )
+
+        # Across the two images the positive spans are 63, 64, 128, 256 and 257 tokens.
+        expected = {
+            "all/possible_groups": 10,
+            "all/nonempty_groups": 8,
+            "all/positive_span_groups": 5,
+            "all/span_mean_tokens": 96,
+            "all/positive_span_mean_tokens": 153.6,
+            "all/span_lt_64_pct": 50,
+            "all/span_lt_128_pct": 62.5,
+            "all/span_lt_256_pct": 75,
+            "all/positive_span_lt_64_pct": 20,
+            "all/positive_span_lt_128_pct": 40,
+            "all/positive_span_lt_256_pct": 60,
+            "0.25/span_mean_tokens": 64,
+            "0.25/positive_span_mean_tokens": 128,
+            "0.25/positive_span_lt_128_pct": 0,
+            "0.75/span_mean_tokens": 0,
+            "0.75/size_le_0_pct": 50,
+        }
+
+        for name, value in expected.items():
+            self.assertAlmostEqual(metrics[f"grpo/qa_group/{name}"], value, msg=name)
+
+        for limit, pct in enumerate([20, 40, 90, 90, 100]):
+            self.assertEqual(metrics[f"grpo/qa_group/all/size_le_{limit}_pct"], pct)
+
+        self.assertNotIn("grpo/qa_group/0.75/positive_span_mean_tokens", metrics)
+
+    def test_empty_and_tied_qa_groups_with_32_rollouts(self):
+
+        metrics = ImageGRPOMetrics().update(
+            ["image"] * 32,
+            [1.2] * 32,
+            [128] * 32,
+            [100] * 32,
+            {"critic/rewards/mean": 1.2, "reward_decomp/qa_reward/mean": 1},
+            qa_scores=[1] * 32,
+        )
+
+        self.assertEqual(metrics["grpo/qa_group/all/possible_groups"], 5)
+        self.assertEqual(metrics["grpo/qa_group/all/nonempty_groups"], 1)
+        self.assertEqual(metrics["grpo/qa_group/all/positive_span_groups"], 0)
+        self.assertEqual(metrics["grpo/qa_group/all/size_le_4_pct"], 80)
+        self.assertEqual(metrics["grpo/qa_group/0/size_le_0_pct"], 100)
+        self.assertEqual(metrics["grpo/qa_group/1/size_le_4_pct"], 0)
+        self.assertEqual(metrics["grpo/qa_group/1/span_lt_64_pct"], 100)
+        self.assertNotIn("grpo/qa_group/0/span_mean_tokens", metrics)
+        self.assertNotIn("grpo/qa_group/0/span_lt_64_pct", metrics)
+        self.assertNotIn("grpo/qa_group/all/positive_span_lt_64_pct", metrics)
+
+    def test_qa_score_distribution_preserves_other_observed_scores(self):
+
+        metrics = ImageGRPOMetrics().update(
+            ["image", "image"],
+            [0.325, 1.2],
+            [75, 250],
+            [100, 100],
+            {"critic/rewards/mean": 0.7625, "reward_decomp/qa_reward/mean": 0.5625},
+            qa_scores=[0.125, 1],
+        )
+
+        self.assertEqual(metrics["grpo/qa_score_pct/0.125"], 50)
+        self.assertEqual(metrics["grpo/qa_score_pct/1"], 50)
+        self.assertEqual(metrics["grpo/qa_group/all/possible_groups"], 5)
