@@ -39,6 +39,9 @@ def load_profile():
 
 def trainer(profile, config_only):
 
+    # The Planck runtime sets the CUDA assembler and header paths used by Triton.
+    import image_mb_local_inner as bench
+
     base = profile.load_previous("run")
     base.RUN = RUN
     base.STEPS = STEPS
@@ -75,8 +78,6 @@ def trainer(profile, config_only):
         assert cfg.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu == 32
         print("Verified RAM checkpoint path, 4 x 32 training, validation every 200 and saving every 400.")
         return
-
-    import image_mb_local_inner as bench
 
     # The provisioned QA launcher reports its original microbatch in the start event.
     log_event = bench.event
