@@ -497,6 +497,10 @@ class vLLMHttpServerBase:
             max_tokens = self.config.response_length + self.config.prompt_length - len(prompt_ids)
 
         # Clamp max_tokens to the valid range [0, max_possible_tokens]
+        if self.config.enforce_response_length:
+            # A short prompt otherwise leaves room for tokens that training discards.
+            max_possible_tokens = min(max_possible_tokens, self.config.response_length)
+
         max_tokens = max(0, min(max_tokens, max_possible_tokens))
 
         assert max_tokens <= max_possible_tokens, (
