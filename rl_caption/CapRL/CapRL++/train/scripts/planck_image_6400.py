@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 
 SCRIPT = Path(__file__).resolve()
@@ -37,25 +38,33 @@ def load_profile():
     return profile
 
 
-def trainer(profile, config_only):
+def trainer(profile, config_only, resume):
 
     # The Planck runtime sets the CUDA assembler and header paths used by Triton.
     import image_mb_local_inner as bench
 
     base = profile.load_previous("run")
-    base.RUN = RUN
+    base.RUN = profile.RUN
     base.STEPS = STEPS
     command = base.training_cmd()
     command[1] = str(SCRIPT.with_name("train_caprl_image_b300.sh"))
     command = [arg for arg in command if "micro_batch_size_per_gpu=" not in arg]
     command.extend([
         f"data.train_files={json.dumps(TRAIN_FILES)}",
-        "trainer.resume_mode=disable",
+        "trainer.resume_mode=resume_path" if resume else "trainer.resume_mode=disable",
         "trainer.save_freq=400",
         "trainer.test_freq=200",
         "trainer.total_epochs=1",
         "trainer.keep_latest_checkpoint_only=true",
     ])
+    if resume:
+        command.extend([
+            "trainer.resume_from_path=/caprl-resume/global_step_400",
+            "trainer.del_local_ckpt_after_load=false",
+            "trainer.val_before_train=false",
+            f"hydra.run.dir={profile.RUN}/hydra",
+        ])
+
     env = dict(
         base.training_env(),
         DATASET=TRAIN_FILES[0],
@@ -72,7 +81,12 @@ def trainer(profile, config_only):
         cfg = OmegaConf.create(raw)
         assert cfg.trainer.default_local_dir == "/caprl-output/checkpoints"
         assert (cfg.trainer.save_freq, cfg.trainer.test_freq, cfg.trainer.total_training_steps) == (400, 200, STEPS)
-        assert cfg.trainer.val_before_train and cfg.trainer.keep_latest_checkpoint_only and cfg.trainer.caprl_image_metrics
+        assert cfg.trainer.val_before_train == (not resume)
+        assert cfg.trainer.keep_latest_checkpoint_only and cfg.trainer.caprl_image_metrics
+        if resume:
+            assert cfg.trainer.resume_mode == "resume_path" and not cfg.trainer.del_local_ckpt_after_load
+            assert cfg.trainer.resume_from_path == "/caprl-resume/global_step_400"
+            assert (Path(cfg.trainer.resume_from_path) / "data.pt").is_file()
         assert list(cfg.data.train_files) == TRAIN_FILES
         assert cfg.data.train_batch_size == 4 and cfg.actor_rollout_ref.rollout.n == 32
         assert cfg.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu == 32
@@ -112,16 +126,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("check", "launch", "train", "config", "archive"))
     parser.add_argument("--gpu", type=int, default=3)
+    parser.add_argument("--resume-400", action="store_true")
     args = parser.parse_args()
     profile = load_profile()
 
-    if args.mode in ("train", "config"):
-        trainer(profile, args.mode == "config")
-        return
-
     checkpoint = profile.load_previous("resume_fast")
     destination = checkpoint.DURABLE.parents[1] / RUN.name / "checkpoints"
-    done = RUN / "training-exit.json"
+    if args.resume_400:
+        # Use a separate log history, keeping the archived steps 401–462 intact.
+        profile.RUN = destination.parent / "logs-resume-400" / RUN.name
+
+    run = profile.RUN
+    if args.mode in ("train", "config"):
+        trainer(profile, args.mode == "config", args.resume_400)
+        return
+
+    done = run / "training-exit.json"
 
     if args.mode == "archive":
         if not done.is_file():
@@ -135,7 +155,18 @@ def main():
         raise RuntimeError(f"Missing prepared train or validation data in {DATA}")
 
     fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "-T", str(RAM_ROOT)], text=True).strip()
-    if fs != "tmpfs" or shutil.disk_usage(RAM_ROOT).free < 130 * 2**30:
+    reusable = 0
+    if args.resume_400:
+        for directory in (destination, STAGING / "checkpoints"):
+            if checkpoint.tracker(directory) != 400:
+                raise RuntimeError(f"Expected checkpoint 400 at {directory}")
+        snapshot = STAGING / "checkpoints/global_step_400"
+        if checkpoint.file_manifest(snapshot) != checkpoint.file_manifest(destination / snapshot.name):
+            raise RuntimeError("RAM and NFS checkpoint manifests differ")
+        checkpoint.checkpoint_files(snapshot)
+        reusable = sum(path.stat().st_blocks * 512 for path in snapshot.rglob("*") if path.is_file())
+
+    if fs != "tmpfs" or shutil.disk_usage(RAM_ROOT).free + reusable < 130 * 2**30:
         raise RuntimeError(f"Checkpoint rotation needs 130 GiB free in tmpfs at {RAM_ROOT}")
 
     runtime.GPU = args.gpu
@@ -147,6 +178,10 @@ def main():
 
     container = profile.container(runtime, "prepare" if check else "train")
     container[-2:] = [str(SCRIPT), "config" if check else "train"]
+    if args.resume_400:
+        container.append("--resume-400")
+        run.parent.mkdir(exist_ok=True)
+        container[2:2] = ["--volume", f"{destination}:/caprl-resume:ro", "--volume", f"{run.parent}:{run.parent}"]
     if check:
         subprocess.run(container, check=True)
         return
@@ -155,27 +190,37 @@ def main():
         raise RuntimeError("The training checkpoint volume must be on RAM.")
     lock_path = Path(f"/tmp/arpt-gpu-{args.gpu}.lock")
     with lock_path.open("a") as lock:
+        while args.resume_400:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                time.sleep(15)
+                continue
+            if not runtime.pids():
+                break
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            time.sleep(15)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if runtime.pids():
             raise RuntimeError(f"GPU {args.gpu} is occupied.")
-        if any(path.exists() for path in (RUN, STAGING, destination)):
+        if run.exists() or (not args.resume_400 and (STAGING.exists() or destination.exists())):
             raise FileExistsError("This run already has output. Its checkpoints must be preserved.")
 
-        RUN.mkdir(mode=0o700)
-        STAGING.mkdir(mode=0o700)
+        run.mkdir(mode=0o700)
+        STAGING.mkdir(mode=0o700, exist_ok=args.resume_400)
         stop = threading.Event()
         with ThreadPoolExecutor(max_workers=2) as workers:
             archive = workers.submit(archive_until_final, profile, done, destination, 0)
-            sampler = workers.submit(runtime.sample, RUN, stop)
+            sampler = workers.submit(runtime.sample, run, stop)
             code = -1
             try:
-                with (RUN / "container.log").open("x") as out:
+                with (run / "container.log").open("x") as out:
                     code = subprocess.run(container, stdout=out, stderr=subprocess.STDOUT).returncode
             finally:
                 stop.set()
                 try:
                     if code == -1:
-                        runtime.temp_cleanup(RUN)
+                        runtime.temp_cleanup(run)
                 finally:
                     done.write_text(json.dumps({"returncode": code}))
                 archive.result()
