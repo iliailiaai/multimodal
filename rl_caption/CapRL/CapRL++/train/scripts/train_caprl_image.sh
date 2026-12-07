@@ -20,6 +20,21 @@ export REWARD_LENGTH_WEIGHT="${REWARD_LENGTH_WEIGHT:-0.2}"
 
 export TENSORBOARD_DIR="${TENSORBOARD_DIR:-${SAVE_DIR}/tensorboard}"
 
+case "${CAPRL_IMAGE_REWARD:-baseline}" in
+    baseline) ;;
+    grouped)
+        set -- \
+            reward_manager.source=importlib \
+            reward_manager.module.path=pkg://recipe.video_captionrl.image_reward_manager \
+            reward_manager.name=ImageQALengthRewardManager \
+            "$@"
+        ;;
+    *)
+        echo "CAPRL_IMAGE_REWARD must be baseline or grouped" >&2
+        exit 2
+        ;;
+esac
+
 val_args=(data.val_max_samples=8)
 if [[ -n "${VAL_DATASET:-}" ]]; then
     val_args=(trainer.val_before_train=true trainer.test_freq=50)

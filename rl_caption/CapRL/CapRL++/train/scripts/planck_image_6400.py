@@ -19,7 +19,13 @@ PROJECT = SCRIPT.parents[5]
 RUNTIME = PROJECT / ".cache/b300-local"
 RUNS = RUNTIME / "runs"
 PREVIOUS = RUNS / "image-grpo-6400-from-base"
-RUN = RUNS / "image-grpo-6400-rollout32"
+IMAGE_REWARD = os.environ.get("CAPRL_IMAGE_REWARD") or "baseline"
+
+if IMAGE_REWARD not in ("baseline", "grouped"):
+    raise ValueError("CAPRL_IMAGE_REWARD must be baseline or grouped")
+
+RUN_SUFFIX = "-grouped" if IMAGE_REWARD == "grouped" else ""
+RUN = RUNS / f"image-grpo-6400-rollout32{RUN_SUFFIX}"
 RAM_ROOT = Path(f"/run/user/{os.getuid()}")
 STAGING = RAM_ROOT / f"caprl-checkpoints-{RUN.name}"
 DATA = RAM_ROOT / f"caprl-data-{PREVIOUS.name}"
@@ -70,6 +76,7 @@ def trainer(profile, config_only, resume):
         DATASET=TRAIN_FILES[0],
         VAL_DATASET=str(DATA / "val.parquet"),
         HF_DATASETS_CACHE=str(DATA / "hf-partitions"),
+        CAPRL_IMAGE_REWARD=IMAGE_REWARD,
     )
     base.training_cmd = lambda: command
     base.training_env = lambda: env
@@ -79,6 +86,8 @@ def trainer(profile, config_only, resume):
 
         raw = subprocess.check_output(command + ["--cfg", "job", "--resolve"], env=env, text=True)
         cfg = OmegaConf.create(raw)
+        expected_manager = "ImageQALengthRewardManager" if IMAGE_REWARD == "grouped" else "batch"
+        assert cfg.reward_manager.name == expected_manager
         assert cfg.trainer.default_local_dir == "/caprl-output/checkpoints"
         assert (cfg.trainer.save_freq, cfg.trainer.test_freq, cfg.trainer.total_training_steps) == (400, 200, STEPS)
         assert cfg.trainer.val_before_train == (not resume)
@@ -90,7 +99,10 @@ def trainer(profile, config_only, resume):
         assert list(cfg.data.train_files) == TRAIN_FILES
         assert cfg.data.train_batch_size == 4 and cfg.actor_rollout_ref.rollout.n == 32
         assert cfg.actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu == 32
-        print("Verified RAM checkpoint path, 4 x 32 training, validation every 200 and saving every 400.")
+        print(
+            f"Verified {IMAGE_REWARD} reward, RAM checkpoint path, 4 x 32 training, "
+            "validation every 200 and saving every 400."
+        )
         return
 
     # The provisioned QA launcher reports its original microbatch in the start event.
@@ -177,7 +189,9 @@ def main():
         runtime.UUID = runtime.nv.nvmlDeviceGetUUID(device)
 
     container = profile.container(runtime, "prepare" if check else "train")
+    container[2:2] = ["--env", f"CAPRL_IMAGE_REWARD={IMAGE_REWARD}"]
     container[-2:] = [str(SCRIPT), "config" if check else "train"]
+
     if args.resume_400:
         container.append("--resume-400")
         run.parent.mkdir(exist_ok=True)

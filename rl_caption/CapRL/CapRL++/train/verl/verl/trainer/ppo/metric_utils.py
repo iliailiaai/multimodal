@@ -226,6 +226,8 @@ def compute_data_metrics(batch: DataProto, use_critic: bool = True) -> dict[str,
         ("qa_reward", "reward_decomp/qa_reward"),
         ("format_reward", "reward_decomp/format_reward"),
         ("length_reward", "reward_decomp/length_reward"),
+        ("baseline_score", "reward_decomp/baseline_score"),
+        ("length_penalty", "reward_decomp/length_penalty"),
     ):
         if key in batch.non_tensor_batch:
             arr = np.asarray(batch.non_tensor_batch[key], dtype=np.float64)

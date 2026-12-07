@@ -27,6 +27,21 @@ QA-модель получает инструкцию отвечать по те
 
 В скрипте обучения вес `REWARD_LENGTH_WEIGHT=0.2`, а `REWARD_LENGTH_TOKENIZER_PATH` берётся из `CAPTION_MODEL`. Пороги `REWARD_LENGTH_L1=2048` и `REWARD_LENGTH_L2=3072` задаёт функция награды. В результатах `qa_reward` — точность, `cap_tokens` — длина, `length_reward` — бонус **до умножения на 0,2**, `score` — итоговая награда. [Переменные запуска][launch] · [Поля результата][score-fields]
 
+### Сравнение с групповым штрафом
+
+По умолчанию image-запуск использует базовый бонус. В режиме `CAPRL_IMAGE_REWARD=grouped` за основу берётся `qa_reward`. Границы длины считаются по роллаутам одного `uid` с одинаковым QA. Самый короткий получает свой QA, у самого длинного вычитается `REWARD_LENGTH_WEIGHT`. При равных длинах штраф равен нулю. Итоговая награда ограничена снизу нулём. [Формула](CapRL/CapRL++/train/verl/recipe/video_captionrl/image_length_reward.py) · [Подключение к обучению](CapRL/CapRL++/train/verl/recipe/video_captionrl/image_reward_manager.py)
+
+Из каталога `CapRL/CapRL++/train` запустите оба варианта с одним датасетом, одними начальными весами и отдельными новыми каталогами результатов.
+
+```bash
+CAPRL_IMAGE_REWARD=baseline SAVE_DIR="$PWD/runs/image-baseline" bash scripts/train_caprl_image_b300.sh
+CAPRL_IMAGE_REWARD=grouped SAVE_DIR="$PWD/runs/image-grouped" bash scripts/train_caprl_image_b300.sh
+```
+
+Для каждого описания в групповом запуске `score` — награда для GRPO, `baseline_score` — исходная награда на том же ответе QA-сервиса, `length_penalty` — фактический вычет из QA. В TensorBoard сравнивайте `critic/score/mean` и `reward_decomp/baseline_score/mean` на одном шаге. Средний вычет виден в `reward_decomp/length_penalty/mean`. При одном роллауте на изображение на валидации `score = qa_reward`.
+
+Полный запуск через `planck_image_6400.py` принимает ту же переменную окружения и сохраняет групповой эксперимент в каталог с суффиксом `-grouped`.
+
 ## Что именно стандартизирует GRPO
 
 Менеджер награды (`reward_manager=batch`, `use_reward_loop=false`) записывает скаляр `R` в позицию последнего действительного токена ответа. Тренер суммирует награду по токенам обратно до одного числа на описание и группирует описания по `uid`. Для каждой восьмёрки он считает среднюю **итоговую награду** и её выборочное стандартное отклонение (`torch.std`, делитель для дисперсии равен 7). [Запись награды][terminal-reward] · [Вычисление преимущества][grpo]
