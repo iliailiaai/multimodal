@@ -6,6 +6,7 @@ from verl.utils.groupwise import as_torch_index
 from verl.workers.reward_manager.batch import BatchRewardManager
 
 from .image_length_reward import grouped_length_reward
+from .reward_fn import _length_reward_weight
 
 
 class ImageQALengthRewardManager(BatchRewardManager):
@@ -21,12 +22,14 @@ class ImageQALengthRewardManager(BatchRewardManager):
         same_image = image_ids[:, None] == image_ids[None, :]
         same_qa = qa_scores[:, None] == qa_scores[None, :]
         coef = float(os.environ["REWARD_LENGTH_WEIGHT"])
-        rewards = grouped_length_reward(lengths, qa_scores, same_image & same_qa, coef)
+        grouped_rewards = grouped_length_reward(lengths, qa_scores, same_image & same_qa, coef)
 
-        for row, reward in zip(rows, rewards.tolist(), strict=True):
+        bonus_weight = _length_reward_weight()
+
+        for row, grouped_reward in zip(rows, grouped_rewards.tolist(), strict=True):
+            length_bonus = bonus_weight * row["length_reward"]
             row["baseline_score"] = row["score"]
-            del row["length_reward"]  # This is the baseline's unweighted bonus.
-            row["length_penalty"] = row["qa_reward"] - reward
-            row["score"] = reward
+            row["length_penalty"] = row["qa_reward"] - grouped_reward
+            row["score"] = grouped_reward + length_bonus
 
         return rows

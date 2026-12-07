@@ -29,7 +29,9 @@ QA-модель получает инструкцию отвечать по те
 
 ### Сравнение с групповым штрафом
 
-По умолчанию image-запуск использует базовый бонус. В режиме `CAPRL_IMAGE_REWARD=grouped` за основу берётся `qa_reward`. Границы длины считаются по роллаутам одного `uid` с одинаковым QA. Самый короткий получает свой QA, у самого длинного вычитается `REWARD_LENGTH_WEIGHT`. При равных длинах штраф равен нулю. Итоговая награда ограничена снизу нулём. [Формула](CapRL/CapRL++/train/verl/recipe/video_captionrl/image_length_reward.py) · [Подключение к обучению](CapRL/CapRL++/train/verl/recipe/video_captionrl/image_reward_manager.py)
+Оба режима используют один и тот же базовый бонус из таблицы выше. В режиме `CAPRL_IMAGE_REWARD=grouped` сначала считаем штраф среди роллаутов одного изображения (`uid`) с одинаковым QA. Штраф растёт линейно от нуля у самого короткого описания до `REWARD_LENGTH_WEIGHT` у самого длинного. При равных длинах штраф равен нулю. [Формула групповой награды](CapRL/CapRL++/train/verl/recipe/video_captionrl/image_length_reward.py)
+
+Затем прибавляем базовый бонус к готовой групповой награде по формуле `score = max(0, QA − групповой штраф) + базовый бонус`. Например, при QA = 0, групповом штрафе 0,20 и базовом бонусе 0,20 в обучение попадёт `0 + 0,20 = 0,20`. [Подключение к обучению](CapRL/CapRL++/train/verl/recipe/video_captionrl/image_reward_manager.py)
 
 Из каталога `CapRL/CapRL++/train` запустите оба варианта с одним датасетом, одними начальными весами и отдельными новыми каталогами результатов.
 
@@ -38,7 +40,7 @@ CAPRL_IMAGE_REWARD=baseline SAVE_DIR="$PWD/runs/image-baseline" bash scripts/tra
 CAPRL_IMAGE_REWARD=grouped SAVE_DIR="$PWD/runs/image-grouped" bash scripts/train_caprl_image_b300.sh
 ```
 
-Для каждого описания в групповом запуске `score` — награда для GRPO, `baseline_score` — исходная награда на том же ответе QA-сервиса, `length_penalty` — фактический вычет из QA. В TensorBoard сравнивайте `critic/score/mean` и `reward_decomp/baseline_score/mean` на одном шаге. Средний вычет виден в `reward_decomp/length_penalty/mean`. При одном роллауте на изображение на валидации `score = qa_reward`.
+Для каждого описания в групповом запуске `score` — награда для GRPO, `baseline_score` — исходная награда на том же ответе QA-сервиса, `length_penalty` — фактический вычет из QA до прибавления бонуса. В TensorBoard сравнивайте `critic/score/mean` и `reward_decomp/baseline_score/mean` на одном шаге. Средний вычет виден в `reward_decomp/length_penalty/mean`. При одном роллауте на изображение на валидации групповой штраф равен нулю, поэтому `score = qa_reward + базовый бонус`.
 
 Полный запуск через `planck_image_6400.py` принимает ту же переменную окружения и сохраняет групповой эксперимент в каталог с суффиксом `-grouped`.
 
