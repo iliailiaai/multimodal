@@ -28,4 +28,4 @@ def qa_token_reward(objects, coef = 0.2):
     reward = qa_scores - coef * ((lengths - group_l_min) / (group_l_max - group_l_min).clamp_min(1))
     # исключение - если l_max = l_min, то штрафа нет, поэтому clamp
 
-    return reward
+    return torch.clamp(reward, min=0)

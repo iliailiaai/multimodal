@@ -107,14 +107,24 @@ class QATokenRewardTests(unittest.TestCase):
 
         torch.testing.assert_close(rewards, torch.tensor([[[0.75], [0.75]]]))
 
-    def test_zero_qa_allows_negative_rewards_for_longer_rollouts(self) -> None:
+    def test_zero_qa_gives_zero_reward_for_every_length(self) -> None:
 
         tokens = padded_tokens(torch.tensor([[[0, 1, 2]]]))
         qa_scores = torch.zeros(1, 1, 3, 1)
 
         rewards = qa_token_reward((tokens, qa_scores))
 
-        torch.testing.assert_close(rewards, torch.tensor([[[0.0, -0.10, -0.20]]]))
+        torch.testing.assert_close(rewards, torch.zeros(1, 1, 3), rtol=0, atol=0)
+
+    def test_reward_stops_at_zero_when_the_penalty_reaches_or_exceeds_qa(self) -> None:
+
+        tokens = padded_tokens(torch.tensor([[[1, 2, 3, 4, 5]]]))
+        qa_scores = torch.full((1, 1, 5, 1), 0.25)
+
+        rewards = qa_token_reward((tokens, qa_scores), coef=0.5)
+
+        expected = torch.tensor([[[0.25, 0.125, 0.0, 0.0, 0.0]]])
+        torch.testing.assert_close(rewards, expected, rtol=0, atol=0)
 
     def test_all_padding_image_keeps_qa_with_different_padding_widths(self) -> None:
 
