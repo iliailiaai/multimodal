@@ -5,7 +5,7 @@ from verl import DataProto
 from verl.utils.groupwise import as_torch_index
 from verl.workers.reward_manager.batch import BatchRewardManager
 
-from .image_length_reward import grouped_length_reward
+from .image_length_reward import DEFAULT_LENGTH_TAU, grouped_length_reward
 from .reward_fn import _length_reward_weight
 
 
@@ -21,8 +21,10 @@ class ImageQALengthRewardManager(BatchRewardManager):
 
         same_image = image_ids[:, None] == image_ids[None, :]
         same_qa = qa_scores[:, None] == qa_scores[None, :]
+
         coef = float(os.environ["REWARD_LENGTH_WEIGHT"])
-        grouped_rewards = grouped_length_reward(lengths, qa_scores, same_image & same_qa, coef)
+        tau = int(os.environ.get("REWARD_LENGTH_TAU", DEFAULT_LENGTH_TAU))
+        grouped_rewards = grouped_length_reward(lengths, qa_scores, same_image & same_qa, coef, tau)
 
         bonus_weight = _length_reward_weight()
 

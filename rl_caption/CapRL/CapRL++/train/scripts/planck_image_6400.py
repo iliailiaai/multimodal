@@ -78,6 +78,10 @@ def trainer(profile, config_only, resume):
         HF_DATASETS_CACHE=str(DATA / "hf-partitions"),
         CAPRL_IMAGE_REWARD=IMAGE_REWARD,
     )
+
+    if "REWARD_LENGTH_TAU" in os.environ:
+        env["REWARD_LENGTH_TAU"] = os.environ["REWARD_LENGTH_TAU"]
+
     base.training_cmd = lambda: command
     base.training_env = lambda: env
 
@@ -189,7 +193,7 @@ def main():
         runtime.UUID = runtime.nv.nvmlDeviceGetUUID(device)
 
     container = profile.container(runtime, "prepare" if check else "train")
-    container[2:2] = ["--env", f"CAPRL_IMAGE_REWARD={IMAGE_REWARD}"]
+    container[2:2] = ["--env", f"CAPRL_IMAGE_REWARD={IMAGE_REWARD}", "--env", "REWARD_LENGTH_TAU"]
     container[-2:] = [str(SCRIPT), "config" if check else "train"]
 
     if args.resume_400:

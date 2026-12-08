@@ -33,7 +33,7 @@ class QATokenRewardTests(unittest.TestCase):
             [0.75, 0.75, 0.50],
         ]).reshape(1, 2, 3, 1)
 
-        rewards = qa_token_reward((tokens, qa_scores))
+        rewards = qa_token_reward((tokens, qa_scores), tau=1)
 
         expected = torch.tensor([[[0.75, 0.50, 0.55], [0.55, 0.75, 0.50]]])
         torch.testing.assert_close(rewards, expected)
@@ -43,7 +43,7 @@ class QATokenRewardTests(unittest.TestCase):
         tokens = padded_tokens(torch.tensor([[[2, 4, 4, 6, 6, 12]]]))
         qa_scores = torch.tensor([0.75, 1.0, 0.75, 1.0, 0.75, 1.0]).reshape(1, 1, 6, 1)
 
-        rewards = qa_token_reward((tokens, qa_scores))
+        rewards = qa_token_reward((tokens, qa_scores), tau=4)
 
         # A four-token rollout is the midpoint of the 0.75 group and the shortest in the 1.0 group.
         expected = torch.tensor([[[0.75, 1.0, 0.65, 0.95, 0.55, 0.80]]])
@@ -75,7 +75,7 @@ class QATokenRewardTests(unittest.TestCase):
 
         for coefficient, expected_scores in cases:
             with self.subTest(coef=coefficient):
-                rewards = qa_token_reward((tokens, qa_scores), coef=coefficient)
+                rewards = qa_token_reward((tokens, qa_scores), coef=coefficient, tau=1)
 
                 expected = torch.tensor([[expected_scores]])
                 torch.testing.assert_close(rewards, expected)
@@ -89,14 +89,34 @@ class QATokenRewardTests(unittest.TestCase):
 
         torch.testing.assert_close(rewards, torch.tensor([[[1.0, 0.5, 1.0, 0.5]]]))
 
-    def test_one_token_span_applies_the_full_penalty_to_tied_longest_rollouts(self) -> None:
+    def test_one_token_span_scales_down_the_penalty_for_tied_longest_rollouts(self) -> None:
 
         tokens = padded_tokens(torch.tensor([[[401, 400, 401, 400]]]))
         qa_scores = torch.full((1, 1, 4, 1), 0.75)
 
         rewards = qa_token_reward((tokens, qa_scores))
 
-        torch.testing.assert_close(rewards, torch.tensor([[[0.55, 0.75, 0.55, 0.75]]]))
+        torch.testing.assert_close(rewards, torch.tensor([[[0.746875, 0.75, 0.746875, 0.75]]]))
+
+    def test_spans_below_at_and_above_the_default_tau(self) -> None:
+
+        lengths = torch.tensor([[[500, 516, 532], [500, 532, 564], [500, 564, 628]]])
+        tokens = padded_tokens(lengths)
+        qa_scores = torch.full((1, 3, 3, 1), 0.5)
+
+        rewards = qa_token_reward((tokens, qa_scores))
+
+        expected = torch.tensor([[[0.5, 0.45, 0.4], [0.5, 0.4, 0.3], [0.5, 0.4, 0.3]]])
+        torch.testing.assert_close(rewards, expected)
+
+    def test_tau_must_be_at_least_one_token(self) -> None:
+
+        tokens = padded_tokens(torch.tensor([[[1, 1]]]))
+        qa_scores = torch.ones(1, 1, 2, 1)
+
+        for tau in (0, -1):
+            with self.subTest(tau=tau), self.assertRaisesRegex(ValueError, "tau"):
+                qa_token_reward((tokens, qa_scores), tau=tau)
 
     def test_single_rollout_keeps_its_score_and_rollout_dimension(self) -> None:
 
@@ -118,7 +138,7 @@ class QATokenRewardTests(unittest.TestCase):
 
     def test_reward_stops_at_zero_when_the_penalty_reaches_or_exceeds_qa(self) -> None:
 
-        tokens = padded_tokens(torch.tensor([[[1, 2, 3, 4, 5]]]))
+        tokens = padded_tokens(torch.tensor([[[100, 116, 132, 148, 164]]]))
         qa_scores = torch.full((1, 1, 5, 1), 0.25)
 
         rewards = qa_token_reward((tokens, qa_scores), coef=0.5)
@@ -130,7 +150,7 @@ class QATokenRewardTests(unittest.TestCase):
 
         tokens = padded_tokens(torch.tensor([[[0, 0, 0], [1, 3, 2]]]))
         qa_scores = torch.full((1, 2, 3, 1), 0.5)
-        expected = torch.tensor([[[0.5, 0.5, 0.5], [0.5, 0.3, 0.4]]])
+        expected = torch.tensor([[[0.5, 0.5, 0.5], [0.5, 0.49375, 0.496875]]])
 
         for extra_padding in (0, 7):
             with self.subTest(extra_padding=extra_padding):
@@ -142,7 +162,8 @@ class QATokenRewardTests(unittest.TestCase):
 
     def test_batches_with_32_rollouts_per_image_are_independent(self) -> None:
 
-        lengths_by_batch = torch.stack([
+        # A three-token step gives each group a 93-token span and the full length penalty.
+        lengths_by_batch = 3 * torch.stack([
             torch.arange(1, 33),
             torch.arange(64, 32, -1),
         ])

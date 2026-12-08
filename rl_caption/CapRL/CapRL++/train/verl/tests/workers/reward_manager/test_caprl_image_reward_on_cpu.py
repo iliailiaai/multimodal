@@ -50,13 +50,17 @@ class ImageRewardManagerTests(unittest.TestCase):
         tokenizer = Mock()
         baseline = BatchRewardManager(tokenizer, 0, scorer)(data, return_dict=True)
 
-        length_config = {"REWARD_LENGTH_WEIGHT": str(coef), "REWARD_LENGTH_TOKENIZER_PATH": "mock"}
+        length_config = {
+            "REWARD_LENGTH_WEIGHT": str(coef),
+            "REWARD_LENGTH_TOKENIZER_PATH": "mock",
+            "REWARD_LENGTH_TAU": "4",
+        }
 
         with patch.dict(os.environ, length_config):
             grouped = ImageQALengthRewardManager(tokenizer, 0, scorer)(data, return_dict=True)
 
         # The fifth rollout has zero QA and the maximum group penalty. Its baseline bonus survives the clamp.
-        rewards = torch.tensor([1.15, 1.15, 0.75, 0.35, 0.20, 0.40, 0.90])
+        rewards = torch.tensor([1.15, 1.15, 0.95, 0.35, 0.20, 0.40, 0.90])
         expected = torch.zeros_like(data.batch["responses"], dtype=torch.float32)
         expected[torch.arange(len(uids)), lengths] = rewards
         torch.testing.assert_close(grouped["reward_tensor"], expected)
